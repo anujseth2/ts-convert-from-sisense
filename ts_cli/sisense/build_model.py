@@ -12,12 +12,15 @@ makes the graph acyclic by construction and, unlike a per-relation sort over a s
 table ids, never depends on hash order (BL-398 — the join set used to vary with
 PYTHONHASHSEED, so `ts tml lint` I17 passed on one run and failed on the next).
 
-Model columns preserve the standalone converter's dedup behaviour: exactly ONE column
-per display name, bound to the MOST-CONNECTED table. When a key column (e.g. "Category
-ID") appears in both the fact and a dimension, only the fact's copy survives as a model
-column — the dimension-side duplicate is dropped. This drops the dimension-side column
-rather than disambiguating it; it is preserved here intentionally (the model path
-mirrors the source's behaviour, warts included).
+Model columns: every table's columns are kept. When several tables share a column name
+("Name" on Company_D, Candidate_D, JobOwner, ...), the copy on the MOST-CONNECTED table
+keeps the plain name and every other copy is named "Table Name" (column_display_map), so
+no widget silently reads another table's column. The Liveboard path rewrites widget refs to
+these names before resolving them (qualify_inventory_refs).
+
+Tables: one Table TML per PHYSICAL table. A physical table that plays several roles in the
+cube (Recruiter_D as JobOwner, RecruitingManager, ...) gets one aliased model_tables entry
+per role; joins select the role with ``with:`` and name physical tables in ``on:`` (I19).
 
 Serialization is NOT done here (assemble returns dicts); the command module serializes
 with the shared ts_cli.tml_common.dump_tml_yaml. Formula-name transforms reuse the
@@ -31,7 +34,10 @@ from ts_cli.formula_common import (add_formula_prefix, expr_is_aggregated,
                                     fix_double_aggregation, resolve_name_collisions)
 from ts_cli.sisense.functions import translate_jaql
 from ts_cli.spotql_ops import declare_formula_aggregations
-from ts_cli.sisense.tables import _cardinality, _clean, _col_role, _dbname, _slug, build_table_tml
+from ts_cli.sisense.functions import _DATE_LEVEL_WORDS as _DATE_LEVELS
+from ts_cli.sisense.tables import (_cardinality, _clean, _col_role, _dim_key, _ref_key, _slug,
+                                   build_table_tml, widget_aggregations)
+import re
 
 
 def _connectivity(relations: list) -> Counter:
@@ -117,7 +123,7 @@ def _col_name_index(tables: list) -> dict:
     return idx
 
 
-def _pair_on_token(pair: tuple, src_table, name_idx: dict) -> tuple:
+def _pair_on_token(pair: tuple, src_table, name_idx: dict, phys: dict | None = None) -> tuple:
     """One (from,to) endpoint pair -> ('[S::name] = [D::name]', None) or (None, note).
 
     Resolves each endpoint's column *id* to its display *name* so the ON token matches the
@@ -130,18 +136,21 @@ def _pair_on_token(pair: tuple, src_table, name_idx: dict) -> tuple:
     d_name = name_idx.get((dst_ep.get("table"), dst_ep.get("column")))
     if not s_name or not d_name:
         return None, "a join key column id could not be resolved to a column name"
-    return (f"[{_clean(src_ep['table'])}::{s_name}] "
-            f"= [{_clean(dst_ep['table'])}::{d_name}]"), None
+    phys = phys or {}
+    s_tab = phys.get(src_ep["table"], src_ep["table"])
+    d_tab = phys.get(dst_ep["table"], dst_ep["table"])
+    # ON names the PHYSICAL tables; `with:` on the join selects the role's alias (I19).
+    return f"[{_clean(s_tab)}::{s_name}] = [{_clean(d_tab)}::{d_name}]", None
 
 
-def _join_on_clause(eps: list, src_table, name_idx: dict) -> tuple:
+def _join_on_clause(eps: list, src_table, name_idx: dict, phys: dict | None = None) -> tuple:
     """All endpoint pairs -> a conjoined ON clause (composite keys AND'd), or (None, note).
 
     Endpoints arrive as consecutive (from,to) pairs; every pair is emitted so a two-column
     key produces '[S::c1] = [D::c1] AND [S::c2] = [D::c2]' (Finding 3 — no dropped pair)."""
     tokens: list = []
     for i in range(0, len(eps) - 1, 2):
-        tok, err = _pair_on_token((eps[i], eps[i + 1]), src_table, name_idx)
+        tok, err = _pair_on_token((eps[i], eps[i + 1]), src_table, name_idx, phys)
         if err:
             return None, err
         tokens.append(tok)
@@ -149,7 +158,7 @@ def _join_on_clause(eps: list, src_table, name_idx: dict) -> tuple:
 
 
 def _build_one_join(rel: dict, rank: dict, table_ids: set, join_type: str,
-                    name_idx: dict, joins_by_src: dict) -> dict:
+                    name_idx: dict, joins_by_src: dict, phys: dict | None = None) -> dict:
     """Emit one relation's join (into joins_by_src) and return its status row."""
     eps = rel.get("endpoints") or []
     bad = _malformed_relation_note(eps, table_ids)
@@ -158,7 +167,7 @@ def _build_one_join(rel: dict, rank: dict, table_ids: set, join_type: str,
     # The more fact-like table (lower _fact_rank key) is the source (MANY) side.
     src_table, dst_table = sorted(_binary_relation_tables(rel, table_ids), key=rank.__getitem__)
     nm = f"{_clean(src_table)}_to_{_clean(dst_table)}"
-    on, err = _join_on_clause(eps, src_table, name_idx)
+    on, err = _join_on_clause(eps, src_table, name_idx, phys)
     if err:
         return {"name": nm, "status": "NEEDS REVIEW", "note": err}
     card, defaulted = _cardinality(rel)
@@ -179,42 +188,112 @@ def _build_one_join(rel: dict, rank: dict, table_ids: set, join_type: str,
 
 
 def _build_joins(relations: list, rank: dict, table_ids: set, join_type: str,
-                 name_idx: dict) -> tuple:
+                 name_idx: dict, phys: dict | None = None) -> tuple:
     """Relations -> ({src_table_id: [join,...]} keyed by the fact/source side, rel status
     rows). The higher-ranked table (_fact_rank) is the source; cardinality via _cardinality."""
     joins_by_src: dict = {}
-    rel_rows: list = [_build_one_join(rel, rank, table_ids, join_type, name_idx, joins_by_src)
-                      for rel in relations]
+    rel_rows: list = [_build_one_join(rel, rank, table_ids, join_type, name_idx, joins_by_src,
+                                      phys) for rel in relations]
     return joins_by_src, rel_rows
 
 
-def _build_model_columns(tables: list, part: Counter) -> tuple:
-    """One model column per display name, bound to the most-connected table (see module
-    docstring: the dimension-side duplicate is dropped — preserved from the source).
+def _physical_cols(t: dict) -> list:
+    return [c for c in t.get("columns", []) if not (c.get("calculated") and c.get("expression"))]
+
+
+def column_display_map(tables: list, part: Counter) -> dict:
+    """{(table_id, column_name): model display name} for every physical column.
+
+    The copy of a shared name on the MOST-CONNECTED table keeps the plain name; every other
+    copy becomes "Table Name" (no parentheses: ThoughtSpot formulas and searches would parse
+    them as syntax). A name used by one table stays plain. Names are compared
+    case-insensitively, as ThoughtSpot does ("RejectReasonId" and "RejectReasonID" collide)."""
+    owners: dict = {}
+    for t in tables:
+        for c in _physical_cols(t):
+            owners.setdefault(c["name"].lower(), []).append((t, c["name"]))
+    out: dict = {}
+    for copies in owners.values():
+        best = max(copies, key=lambda tc: part[tc[0]["id"]])[0]   # first wins a tie (stable)
+        for t, name in copies:
+            out[(t["id"], name)] = name if t is best else f"{_clean(t['id'])} {name}"
+    return out
+
+
+def _build_model_columns(tables: list, part: Counter, aggregated: dict | None = None) -> tuple:
+    """One model column per (table, physical column); shared names disambiguated per
+    column_display_map. Number columns are MEASUREs only when a widget aggregates them.
 
     Returns (model_columns, review_rows). A numeric physical column that defaulted to a SUM
-    measure gets a NEEDS REVIEW row (Finding 8 — flag, don't silently sum a Year-like column);
-    calc columns are excluded (they resolve to formulas, not physical measures)."""
-    best: dict = {}   # display name -> (connectedness score, table, column)
-    for t in tables:
-        score = part[t["id"]]
-        for c in t.get("columns", []):
-            cur = best.get(c["name"])
-            if cur is None or score > cur[0]:
-                best[c["name"]] = (score, t, c)
+    measure (no widget context) gets a NEEDS REVIEW row (flag, don't silently sum)."""
+    display = column_display_map(tables, part)
     mcols: list = []
     review_rows: list = []
-    for _name, (_score, t, c) in best.items():
-        ctype, agg, note = _col_role(c)
-        props = {"column_type": ctype}
-        if agg:
-            props["aggregation"] = agg
-        mcols.append({"name": c["name"], "column_id": f"{_clean(t['id'])}::{c['name']}",
-                      "properties": props})
-        if note and not (c.get("calculated") and c.get("expression")):
-            review_rows.append({"name": c["name"], "original": "", "ts_formula": "",
-                                "status": "NEEDS REVIEW", "note": note})
+    for t in tables:
+        for c in _physical_cols(t):
+            ctype, agg, note = _col_role(c, aggregated, t["id"])
+            props = {"column_type": ctype}
+            if agg:
+                props["aggregation"] = agg
+            name = display[(t["id"], c["name"])]
+            mcols.append({"name": name, "column_id": f"{_clean(t['id'])}::{c['name']}",
+                          "properties": props})
+            if note:
+                review_rows.append({"name": name, "original": "", "ts_formula": "",
+                                    "status": "NEEDS REVIEW", "note": note})
     return mcols, review_rows
+
+
+_REF = re.compile(r"\[([^\[\]]+)\]")
+
+
+def _own_table_refs(expr: str, table_id, display: dict) -> str:
+    """A calc column's bare [Column] ref to a name SEVERAL tables share -> '[Table::Column]'.
+
+    Model formulas resolve column refs against the model's tables (the column_id form), not
+    against Model display names, so a shared name is pinned to this table explicitly."""
+    shared = Counter(c.lower() for (_t, c) in display)
+
+    def sub(m):
+        col = m.group(1)
+        if (table_id, col) in display and shared[col.lower()] > 1:
+            return f"[{_clean(table_id)}::{col}]"
+        return m.group(0)
+    return _REF.sub(sub, expr)
+
+
+def qualify_inventory_refs(inv: dict, part: Counter) -> dict:
+    """Rewrite every widget / filter ``dim`` '[Table.Column]' whose column was renamed
+    "Table Column" so it resolves to THAT table's model column, not another table's copy
+    of the same name. Returns the inventory (mutated in place)."""
+    display = column_display_map(inv.get("tables", []), part)
+    by_key = {_ref_key(t, c): (t, c, d) for (t, c), d in display.items() if d != c}
+    if not by_key:
+        return inv
+
+    def fix(dim):
+        key = _dim_key(dim)
+        hit = by_key.get(key) if key else None
+        if not hit:
+            return dim
+        table_txt, col_txt = str(dim).strip().strip("[]").split(".", 1)
+        m = re.search(r"^(.*?)(\s*\(([^)]*)\))\s*$", col_txt)
+        level = m.group(2) if m and m.group(3).strip().lower() in _DATE_LEVELS else ""
+        return f"[{table_txt}.{hit[2]}{level}]"
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "dim" and isinstance(v, str):
+                    node[k] = fix(v)
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(inv.get("widgets"))
+    walk(inv.get("dashboard"))
+    return inv
 
 
 def _calc_formula_name(name: str, physical: set) -> tuple:
@@ -232,7 +311,7 @@ def _calc_formula_name(name: str, physical: set) -> tuple:
                    f"to '{fname}' to preserve the base column")
 
 
-def _collect_calc_formulas(tables: list, physical: set) -> tuple:
+def _collect_calc_formulas(tables: list, physical: set, display: dict | None = None) -> tuple:
     """Walk calc columns -> (formulas, measure_status_rows), de-colliding names vs physical."""
     formulas, measure_rows = [], []
     for t in tables:
@@ -240,6 +319,8 @@ def _collect_calc_formulas(tables: list, physical: set) -> tuple:
             if not (c.get("calculated") and c.get("expression")):
                 continue
             expr, status, note = translate_jaql(c["expression"])
+            if expr and display:
+                expr = _own_table_refs(expr, t["id"], display)
             fname, coll = _calc_formula_name(c["name"], physical)
             if coll:
                 note = (note + "; " + coll) if note else coll
@@ -250,15 +331,14 @@ def _collect_calc_formulas(tables: list, physical: set) -> tuple:
     return formulas, measure_rows
 
 
-def _build_formulas(tables: list, columns: list) -> tuple:
+def _build_formulas(tables: list, columns: list, display: dict | None = None) -> tuple:
     """Calculated columns (isCustom + expression) -> model formulas[] via translate_jaql.
 
     Sibling refs [Name] -> [formula_Name] id-refs (add_formula_prefix); a wrapped
     aggregation of an already-aggregated sibling is collapsed (fix_double_aggregation).
     Returns (formulas, formula_columns, measure_status_rows)."""
-    physical = {c["name"] for t in tables for c in t.get("columns", [])
-                if not (c.get("calculated") and c.get("expression"))}
-    formulas, measure_rows = _collect_calc_formulas(tables, physical)
+    physical = {c["name"] for c in columns}
+    formulas, measure_rows = _collect_calc_formulas(tables, physical, display)
     if not formulas:
         return [], [], measure_rows
 
@@ -286,19 +366,24 @@ def build_model_tml(inv: dict, model_name: str, join_type: str, part: Counter,
     tables = inv.get("tables", [])
     relations = inv.get("relations", [])
     table_ids = {t["id"] for t in tables}
+    phys = {t["id"]: t.get("physical") or t["id"] for t in tables}
+    aggregated = widget_aggregations(inv) if inv.get("widgets") else None
 
     name_idx = _col_name_index(tables)
     rank = _fact_rank(tables, relations, part)
-    joins_by_src, rel_rows = _build_joins(relations, rank, table_ids, join_type, name_idx)
+    joins_by_src, rel_rows = _build_joins(relations, rank, table_ids, join_type, name_idx, phys)
     model_tables = []
     for t in tables:
-        entry = {"name": _clean(t["id"])}
+        entry = {"name": _clean(phys[t["id"]])}
+        if phys[t["id"]] != t["id"]:           # a role of a physical table -> its own alias
+            entry["alias"] = _clean(t["id"])
         if t["id"] in joins_by_src:
             entry["joins"] = joins_by_src[t["id"]]
         model_tables.append(entry)
 
-    columns, col_review_rows = _build_model_columns(tables, part)
-    formulas, formula_columns, measure_rows = _build_formulas(tables, columns)
+    columns, col_review_rows = _build_model_columns(tables, part, aggregated)
+    formulas, formula_columns, measure_rows = _build_formulas(
+        tables, columns, column_display_map(tables, part))
     # Resolve collisions between physical columns and calc-column formulas (formula wins),
     # THEN add the formula columns: resolve_name_collisions drops every column named like
     # a formula, so run over all of them it dropped each formula's own column too.
@@ -338,14 +423,21 @@ def assemble(inv: dict, overrides: dict, connection: str, db: str, schema: str,
     relations = inv.get("relations", [])
     part = _connectivity(relations)
 
+    aggregated = widget_aggregations(inv) if inv.get("widgets") else None
+    by_phys: dict = {}
+    for t in tables:
+        by_phys.setdefault(t.get("physical") or t["id"], []).append(t)
     files: list = []
     table_rows: list = []
-    for t in tables:
-        tml, _dropped = build_table_tml(t, conn_name, dbn, sch, warnings, lower_db_table)
-        name = _clean(t["id"])
+    for physical, roles in by_phys.items():
+        tml, _dropped = build_table_tml(roles[0], conn_name, dbn, sch, warnings, lower_db_table,
+                                        aggregated, roles)
+        name = _clean(physical)
         files.append((f"{_slug(name)}.table.tml", tml))
+        role_note = ("; roles in the cube: " + ", ".join(r["id"] for r in roles)
+                     if len(roles) > 1 or roles[0]["id"] != physical else "")
         table_rows.append({"name": name, "status": "Migrated",
-                           "note": f"db_table '{tml['table']['db_table']}'; verify"})
+                           "note": f"db_table '{tml['table']['db_table']}'{role_note}; verify"})
 
     model_tml, measure_rows, rel_rows = build_model_tml(
         inv, m_name, join_type, part, overrides, warnings)

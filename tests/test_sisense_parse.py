@@ -62,9 +62,12 @@ def _bundle():
 def test_tables_and_columns():
     inv = parse_inventory(_bundle())
     by_id = {t["id"]: t for t in inv["tables"]}
-    assert set(by_id) == {"Category.csv", "Commerce.csv"}
-    assert by_id["Category.csv"]["name"] == "Category"
-    cols = {c["name"]: c for c in by_id["Commerce.csv"]["columns"]}
+    # id = the table's name in the cube (what widgets write as [Category.X]); the source id
+    # is kept as the physical table.
+    assert set(by_id) == {"Category", "Commerce"}
+    assert by_id["Category"]["name"] == "Category"
+    assert by_id["Category"]["physical"] == "Category.csv"
+    cols = {c["name"]: c for c in by_id["Commerce"]["columns"]}
     assert cols["Revenue"]["data_type"] == "double"       # type 5 (Decimal)
     assert cols["Category ID"]["data_type"] == "int64"    # type 8 (Integer)
     assert cols["Date"]["data_type"] == "date"            # type 31 (Date)
@@ -72,7 +75,7 @@ def test_tables_and_columns():
 
 def test_calculated_column_detected():
     inv = parse_inventory(_bundle())
-    fact = next(t for t in inv["tables"] if t["id"] == "Commerce.csv")
+    fact = next(t for t in inv["tables"] if t["id"] == "Commerce")
     net = next(c for c in fact["columns"] if c["name"] == "Net")
     assert net["calculated"] is True
     assert net["expression"] == "sum([Revenue])"
@@ -83,7 +86,7 @@ def test_relation_oid_resolution():
     assert len(inv["relations"]) == 1
     eps = {ep["table"]: ep["column"] for ep in inv["relations"][0]["endpoints"]}
     # oids resolved back to (table_id, column_id)
-    assert eps == {"Category.csv": "Category ID", "Commerce.csv": "Category ID"}
+    assert eps == {"Category": "Category ID", "Commerce": "Category ID"}
 
 
 def test_counts_and_source():

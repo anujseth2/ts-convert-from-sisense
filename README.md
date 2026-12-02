@@ -20,6 +20,14 @@ that, this version includes:
   on the Columns dimension. These are GRID_TABLE tiles in `TABLE_MODE`, with one conditional
   measure per member.
 - **Hidden (disabled) widget items are dropped.**
+- **Real table names and table roles.** A table Sisense imported through a query (a
+  generated `tq_...` id) is named by its real table, and a table used in several roles
+  (Recruiter_D as JobOwner and RecruitingManager) becomes one aliased model table per role.
+- **Every copy of a shared column name is kept.** The most-connected table keeps "Name";
+  the others become "Company_D Name", "Candidate_D Name" and so on, and each widget reads
+  its own table's column.
+- **A number is summed only when a widget sums it.** Otherwise it is a per-row value, so
+  rates and prices are never added up.
 
 Anything that can't be converted exactly is marked NEEDS REVIEW in `mapping.json` and in
 the build output, with the reason. It is never silently downgraded.
@@ -83,6 +91,9 @@ ts sisense build-liveboard -i examples/retail_orders.bundle.json \
     --model-name "Retail Orders" -o out
 ts tml lint --dir out
 ```
+
+On Databricks, add `--lower-db-table` to both build commands: Databricks stores table names
+in lower case.
 
 To import into ThoughtSpot (this needs a profile, and the tables must exist in the
 connection):

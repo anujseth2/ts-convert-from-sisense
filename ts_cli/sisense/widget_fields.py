@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 
-from ts_cli.sisense.functions import translate_jaql
+from ts_cli.sisense.functions import _DATE_LEVEL_WORDS, translate_jaql
 from ts_cli.sisense.scope import (GROUPS_QUERY, GROUPS_SINGLE, Scope, and_conds,
                                   filter_condition, map_agg_calls, search_filter_tokens,
                                   _conditional_call)
@@ -35,9 +35,14 @@ _SINGLE_VALUE = frozenset({"indicator"})
 def _leaf(dim) -> str:
     """'[Table.Column (Calendar)]' -> 'Column' (mirrors answers._model_col)."""
     inner = (dim or "").strip().strip("[]")
-    leaf = inner.split(".")[-1].strip() if inner else ""
-    if leaf.endswith(")") and " (" in leaf:
-        leaf = leaf.split(" (")[0].strip()
+    if not inner:
+        return ""
+    leaf = inner.split(".", 1)[-1].strip() if "." in inner else inner.strip()
+    # drop a trailing date-hierarchy tag ("Date (Calendar)") but keep a real name's
+    # parentheses ("Name (Company_D)", "Profit (Adjusted)")
+    m = re.search(r"^(.*?)\s*\(([^)]*)\)\s*$", leaf)
+    if m and m.group(2).strip().lower() in _DATE_LEVEL_WORDS:
+        leaf = m.group(1).strip()
     return leaf
 
 

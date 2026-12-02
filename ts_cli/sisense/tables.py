@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import re
 
+from ts_cli.sisense.functions import _DATE_LEVEL_WORDS as _DATE_LEVELS
+
 # Normalized type token (from parsing._to_datatype) -> TML data_type enum.
 _TML_TYPE = {
     "int64": "INT64",
@@ -76,19 +78,88 @@ def _tml_type(data_type) -> str:
     return _TML_TYPE.get((data_type or "").strip().lower(), "VARCHAR")
 
 
-def _col_role(col: dict) -> tuple:
+# Value aggregations that make a numeric column a measure. Counts are left out on purpose:
+# counting rows/ids is the widget's own `unique count(...)` / `count(...)` formula, and an
+# id column must stay an attribute (lint I5).
+_AGG_TML = {"sum": "SUM", "avg": "AVERAGE", "average": "AVERAGE", "min": "MIN", "max": "MAX",
+            "median": "MEDIAN", "stdev": "STD_DEVIATION", "var": "VARIANCE"}
+_AGG_CALL = re.compile(r"([A-Za-z_]\w*)\s*\(\s*$")
+
+
+def _ref_key(table, column) -> tuple:
+    return (str(table or "").strip().lower(), str(column or "").strip().lower())
+
+
+def _dim_key(dim) -> tuple | None:
+    """'[Table.Column (Calendar)]' -> ('table', 'column'), or None for an unqualified ref."""
+    inner = str(dim or "").strip().strip("[]")
+    if "." not in inner:
+        return None
+    table, col = inner.split(".", 1)
+    m = re.search(r"^(.*?)\s*\(([^)]*)\)\s*$", col)
+    if m and m.group(2).strip().lower() in _DATE_LEVELS:
+        col = m.group(1)
+    return _ref_key(table, col)
+
+
+def widget_aggregations(inv: dict) -> dict:
+    """{(table, column): TML aggregation} for every column a widget aggregates.
+
+    Sisense columns carry no role: a widget decides whether a number is summed, averaged
+    or shown as is. A numeric column becomes a Model MEASURE only when some widget
+    aggregates it (with that widget's aggregation); otherwise it stays a per-row ATTRIBUTE,
+    so a rate or price is never silently summed."""
+    out: dict = {}
+
+    def note(key, agg):
+        tml = _AGG_TML.get(str(agg or "").lower())
+        if key and tml and key not in out:
+            out[key] = tml
+
+    for w in inv.get("widgets", []) or []:
+        for f in w.get("fields", []) or []:
+            if f.get("kind") != "measure":
+                continue
+            if f.get("dim") and f.get("agg"):
+                note(_dim_key(f["dim"]), f["agg"])
+            fm = f.get("formula") or {}
+            expr = fm.get("expression") or ""
+            for key, ctx in (fm.get("context") or {}).items():
+                if not isinstance(ctx, dict):
+                    continue
+                ref = _ref_key(ctx.get("table"), ctx.get("column")) if ctx.get("table") \
+                    else _dim_key(ctx.get("dim"))
+                agg = ctx.get("agg")
+                if not agg:
+                    token = key if key.startswith("[") else f"[{key}]"
+                    pos = expr.find(token)
+                    m = _AGG_CALL.search(expr[:pos]) if pos >= 0 else None
+                    agg = m.group(1) if m and m.group(1).lower() in _AGG_TML else None
+                if agg:
+                    note(ref, agg)
+    return out
+
+
+def _col_role(col: dict, aggregated: dict | None = None, table_id=None) -> tuple:
     """Infer (column_type, aggregation, review_note) for a parsed Sisense column.
 
-    An explicit `role` wins. Otherwise a numeric column whose name looks dimensional
-    (ends id/key/code/number/zip/postal, or is a year/date/age/status/flag/… term) is an
-    ATTRIBUTE; any other numeric column defaults to a SUM measure but carries a review_note
-    (flag, don't downgrade) so a Year-like column is verified rather than silently summed;
-    everything else is an attribute. review_note is None unless the measure was defaulted."""
+    An explicit `role` wins. A numeric column that a widget aggregates is a MEASURE with
+    that aggregation (``aggregated`` from widget_aggregations). Every other column, numeric
+    or not, is an ATTRIBUTE: Sisense has no column roles, so a number nobody aggregates
+    (a rate, a price, a flag) is shown per row rather than summed. When ``aggregated`` is
+    None (no widget context at all) a numeric, non-dimensional column falls back to a SUM
+    measure carrying a review note (flag, don't downgrade)."""
     role = (col.get("role") or "").strip().upper() if col.get("role") else None
     if role in ("ATTRIBUTE", "MEASURE"):
         return role, ("SUM" if role == "MEASURE" else None), None
     numeric = (col.get("data_type") or "").strip().lower() in ("int64", "double")
-    if numeric and not _is_dimensional_name(col.get("name", "")):
+    if not numeric:
+        return "ATTRIBUTE", None, None
+    if aggregated is not None:
+        agg = aggregated.get(_ref_key(table_id, col.get("name"))) \
+            or aggregated.get(_ref_key(table_id, col.get("id")))
+        return ("MEASURE", agg, None) if agg else ("ATTRIBUTE", None, None)
+    if not _is_dimensional_name(col.get("name", "")):
         return "MEASURE", "SUM", (
             "auto-classified as a SUM measure (numeric column, source gave no role) — "
             "verify it is a metric and not a dimensional attribute (e.g. a code/year)")
@@ -108,26 +179,37 @@ def _cardinality(rel: dict) -> tuple:
 
 
 def build_table_tml(table: dict, connection_name: str, db: str, schema: str,
-                    warnings: list, lower_db_table: bool = False) -> tuple:
+                    warnings: list, lower_db_table: bool = False,
+                    aggregated: dict | None = None, roles: list | None = None) -> tuple:
     """Build a Table TML. Returns (tml_dict, dropped_column_display_names).
 
-    Logical column/table names stay the Sisense display names (the model references
-    those); db_table / db_column_name are the warehouse-safe physical names. The
-    connection block carries name only (never fqn) per the repo invariant.
+    One Table TML per PHYSICAL table: ``roles`` lists every cube table (role) that reads it,
+    their columns are merged, and a column is a measure if any role's widgets aggregate it.
+    Logical column names stay the Sisense display names (the model references those);
+    db_table / db_column_name are the warehouse-safe physical names. The connection block
+    carries name only (never fqn) per the repo invariant.
     """
-    cols = []
-    for c in table.get("columns", []):
-        ctype, agg, _note = _col_role(c)
-        props = {"column_type": ctype}
-        if agg:
-            props["aggregation"] = agg
-        cols.append({
-            "name": c["name"],
-            "db_column_name": _dbname(c["name"]),
-            "properties": props,
-            "db_column_properties": {"data_type": _tml_type(c.get("data_type"))},
-        })
-    name = _clean(table.get("id") or table.get("name"))
+    roles = roles or [table]
+    cols, seen = [], {}
+    for r in roles:
+        for c in r.get("columns", []):
+            ctype, agg, _note = _col_role(c, aggregated, r.get("id"))
+            if c["name"] in seen:                     # same column on another role
+                if ctype == "MEASURE":
+                    seen[c["name"]]["properties"] = {"column_type": ctype, "aggregation": agg}
+                continue
+            props = {"column_type": ctype}
+            if agg:
+                props["aggregation"] = agg
+            entry = {
+                "name": c["name"],
+                "db_column_name": _dbname(c["name"]),
+                "properties": props,
+                "db_column_properties": {"data_type": _tml_type(c.get("data_type"))},
+            }
+            seen[c["name"]] = entry
+            cols.append(entry)
+    name = _clean(table.get("physical") or table.get("id") or table.get("name"))
     db_table = name.lower() if lower_db_table else name
     tbl = {
         "name": name,

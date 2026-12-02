@@ -156,8 +156,13 @@ def build_liveboard_cmd(
     from ts_cli.sisense.tables import _slug
     from ts_cli.tml_common import dump_tml_yaml
 
+    from ts_cli.sisense.build_model import _connectivity, qualify_inventory_refs
+
     bundle = _load_bundle(input_file)
     inv = parse_inventory(bundle)
+    # A column name several tables share is "Table Name" on the model for all but one
+    # table; point each widget/filter ref at its own table's column before resolving.
+    qualify_inventory_refs(inv, _connectivity(inv.get("relations", [])))
     ov = json.loads(Path(overrides).read_text(encoding="utf-8")) if overrides else {}
     if report_name:
         ov["report_name"] = report_name

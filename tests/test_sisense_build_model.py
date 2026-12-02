@@ -2,7 +2,8 @@
 
 Pure functions, no live cluster. A tiny synthetic inventory exercises: fact-to-dimension
 join orientation (deterministic across hash seeds — BL-398), default MANY_TO_ONE
-cardinality, the connection-name-only invariant, the duplicate-column -> fact dedup (dimension-side duplicate dropped), and
+cardinality, the connection-name-only invariant, shared column names (the most-connected table keeps
+the plain name, every other copy is kept as "Name (Table)"), and
 calc-column formula translation (Migrated emitted, NEEDS REVIEW recorded but not emitted).
 """
 import json
@@ -96,11 +97,13 @@ def test_join_orientation_and_cardinality():
 
 def test_duplicate_column_bound_to_fact():
     _, _, model, _ = _build()
-    cols = {c["name"]: c for c in model["columns"]}
-    # "Cat" exists in both Fact (score 2) and Dim1 (score 1) -> single column, bound to Fact.
+    # "Cat" exists in both Fact (score 2) and Dim1 (score 1): the plain name goes to Fact and
+    # Dim1's copy is kept as "Dim1 Cat" rather than dropped.
     cat = [c for c in model["columns"] if c["name"] == "Cat"]
     assert len(cat) == 1
-    assert cat[0]["column_id"] == "Fact::Cat"             # dimension-side duplicate dropped
+    assert cat[0]["column_id"] == "Fact::Cat"
+    dim_cat = [c for c in model["columns"] if c["name"] == "Dim1 Cat"]
+    assert [c["column_id"] for c in dim_cat] == ["Dim1::Cat"]
 
 
 def test_connection_name_only_no_fqn():

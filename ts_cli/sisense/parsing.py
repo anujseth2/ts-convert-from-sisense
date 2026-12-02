@@ -75,13 +75,37 @@ def _parse_columns(t: dict, col_by_oid: dict, t_id) -> list:
     return columns
 
 
+def _physical_table(raw_id, name):
+    """The warehouse table a Sisense schema table reads.
+
+    A Sisense table's ``id`` is normally the source table and its ``name`` the role it plays
+    in the cube (id 'Recruiter_D', name 'JobOwner'). Tables Sisense imported through a query
+    get a generated ``tq_...`` id instead; for those the ``name`` is the real table
+    (id 'tq_h7R9cuNeB', name 'Company_D')."""
+    if str(raw_id or "").startswith("tq_") and name:
+        return name
+    return raw_id or name
+
+
 def _parse_table(t: dict, tables: list, col_by_oid: dict, table_by_oid: dict) -> None:
-    """One schema table -> append a table dict and record its oid -> id mapping."""
+    """One schema table -> append a table dict and record its oid -> id mapping.
+
+    ``id`` is the table's role name in the cube (what widgets write as ``[Name.Column]``),
+    unique per cube; ``physical`` is the warehouse table it reads. One physical table can
+    back several roles (Recruiter_D as JobOwner, RecruitingManager, ...)."""
     t_oid = t.get("oid")
-    t_id = t.get("id") or t.get("name") or t_oid
+    raw_id = t.get("id") or t.get("name") or t_oid
+    t_id = t.get("name") or raw_id
+    taken = {x["id"] for x in tables}
+    if t_id in taken:                       # two schema tables with one name: keep both apart
+        n = 2
+        while f"{t_id}_{n}" in taken:
+            n += 1
+        t_id = f"{t_id}_{n}"
     tables.append({
         "id": t_id,
         "name": t.get("displayName") or t.get("name") or t_id,
+        "physical": _physical_table(raw_id, t.get("name")),
         "columns": _parse_columns(t, col_by_oid, t_id),
         "sql_expression": t.get("expression") if t.get("type") == "custom" else None,
     })

@@ -17,6 +17,10 @@ filter chips here and injected into the emitted liveboard dict AFTER build_from_
 """
 from __future__ import annotations
 
+import re
+
+from ts_cli.sisense.functions import _DATE_LEVEL_WORDS
+
 # Sisense widget `type` -> ThoughtSpot chart type (build_from_spec enum). Unknown types
 # fall back to GRID_TABLE. Uses the current TS enums (GRID_TABLE, not the legacy TABLE;
 # STACKED_* for the native stacked variants) — see reference_ts_tml_gotchas.
@@ -94,10 +98,12 @@ def _model_col(dim) -> str:
     inner = (dim or "").strip().strip("[]")
     if not inner:
         return ""
-    leaf = inner.split(".")[-1].strip()
-    # drop a trailing "(...)" date-hierarchy tag
-    if leaf.endswith(")") and " (" in leaf:
-        leaf = leaf.split(" (")[0].strip()
+    leaf = inner.split(".", 1)[-1].strip() if "." in inner else inner.strip()
+    # drop a trailing date-hierarchy tag ("Date (Calendar)") but keep a real name's
+    # parentheses ("Name (Company_D)", "Profit (Adjusted)")
+    m = re.search(r"^(.*?)\s*\(([^)]*)\)\s*$", leaf)
+    if m and m.group(2).strip().lower() in _DATE_LEVEL_WORDS:
+        leaf = m.group(1).strip()
     return leaf
 
 

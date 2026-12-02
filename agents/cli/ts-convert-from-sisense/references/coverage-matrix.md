@@ -41,15 +41,16 @@ uncalled `AGG_MAP` was deleted with BL-447). These rows are the reading to apply
 
 | Construct | Status | Notes |
 |---|---|---|
-| `datasets[].schema.tables[]` → Tables | Mapped | one Table TML per source table; `db_column_name` on every column |
+| `datasets[].schema.tables[]` → Tables | Mapped | one Table TML per **physical** table; `db_column_name` on every column. A table Sisense imported through a query has a generated `tq_...` id; its `name` is the real table (`tq_h7R9cuNeB` → `Company_D`) |
+| One physical table in several roles (`id` Recruiter_D as JobOwner, RecruitingManager, ...) | Mapped | one aliased `model_tables` entry per role (`name:` physical, `alias:` role); joins select the role with `with:` and name physical tables in `on:` (I19) |
 | Sisense column type codes → data types | Mapped | int/bool/string/datetime/double/date/… (`_SISENSE_TYPE_CODES`) |
 | `relations[]` → joins | Mapped | oid-resolved endpoints; each join runs fact (MANY) → dimension (ONE), the fact being the table with more distinct join keys (then fewer shared keys, more measures, more relations, name) — deterministic, so two facts sharing dimensions never trips I17 (BL-398); ON clause references columns by display **name** (matches the model `column_id`) |
 | Composite-key relations (multi-column) | Mapped | ALL column pairs conjoined in the ON clause (`[F::a]=[D::a] AND [F::b]=[D::b]`) — no dropped pair / fan-out |
 | Join cardinality | Approximated | Sisense v2 exports none → defaults `MANY_TO_ONE` and **flags the join NEEDS REVIEW** (a many-to-many bridge would fan out). An explicit `many_to_many` is **left out** and flagged NEEDS REVIEW: a Model join cannot be `MANY_TO_MANY` (14528, lint I20) |
 | Custom-SQL table (`type: custom`) | Mapped | `sql_expression` carried onto the table |
-| Duplicate column names | Mapped | deduped to the fact table |
+| Duplicate column names | Mapped | every copy kept: the most-connected table keeps the plain name, others become `Table Name` (compared case-insensitively). Widget and filter refs are pointed at their own table's copy; a calc column's ref to a shared name is pinned to `[Table::Column]` |
 | Calc column colliding with a physical column name | Mapped | formula renamed `<name> (Calc)` so the base column + its reference survive; flagged |
-| Numeric column classification | Approximated | `Year`/`Age`/low-card codes kept as ATTRIBUTE; an ambiguous numeric stays a SUM measure but is **flagged NEEDS REVIEW** |
+| Numeric column classification | Mapped | Sisense columns have no role, so a number is a MEASURE only when a widget sums/averages/min/maxes it (with that aggregation); otherwise a per-row ATTRIBUTE (a rate or price is never summed). Counts stay the widget's own `unique count`/`count` formula. With no widgets in the bundle, the old name heuristic applies and an ambiguous numeric is flagged NEEDS REVIEW |
 
 ### Widgets & dashboard
 
