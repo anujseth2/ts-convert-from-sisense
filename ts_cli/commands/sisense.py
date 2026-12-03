@@ -200,3 +200,56 @@ def build_liveboard_cmd(
         "visuals_migrated": _c(vr, "Migrated"), "approximated": _c(vr, "Approximated"),
         "needs_review": _c(vr, "NEEDS REVIEW"), "filter_chips": len(chips),
         "liveboard": bool(lb_tml)}))
+
+
+@app.command("compare")
+def compare_cmd(
+    checks: str = typer.Option(..., "--checks", help="checks.json (see references/validate-against-sisense.md)"),
+    profile: str = typer.Option(None, "--profile", help="ThoughtSpot profile"),
+    out: str = typer.Option(None, "--out", "-o", help="Write the full report JSON here"),
+) -> None:
+    """Run each check in Sisense (JAQL) and ThoughtSpot (search data) and diff the numbers.
+
+    Sisense connection: env SISENSE_URL (e.g. https://acme.sisense.com) and SISENSE_TOKEN
+    (an API token for a user who sees the data). ThoughtSpot: the --profile (TS_ORG selects
+    a non-default org). Exits 1 when any check differs."""
+    import os
+
+    import requests
+
+    from ts_cli.client import ThoughtSpotClient, resolve_profile
+    from ts_cli.sisense.compare import compare_rows, sisense_rows
+
+    base, token = os.environ.get("SISENSE_URL", "").rstrip("/"), os.environ.get("SISENSE_TOKEN")
+    if not base or not token:
+        typer.echo("Set SISENSE_URL and SISENSE_TOKEN.", err=True)
+        raise SystemExit(2)
+    spec = json.loads(Path(checks).read_text(encoding="utf-8"))
+    client = ThoughtSpotClient(resolve_profile(profile))
+    report, all_ok = [], True
+    for chk in spec:
+        s, t = chk["sisense"], chk["thoughtspot"]
+        ds = s["datasource"]
+        resp = requests.post(f"{base}/api/datasources/{requests.utils.quote(ds)}/jaql",
+                             headers={"Authorization": f"Bearer {token}"}, timeout=300,
+                             json={"datasource": ds, "metadata": s["metadata"],
+                                   "count": s.get("count", 100000)})
+        resp.raise_for_status()
+        srows = sisense_rows(resp.json())
+        tr = client.post("/api/rest/2.0/searchdata", json={
+            "query_string": t["query"], "logical_table_identifier": t["source"],
+            "record_size": t.get("record_size", 100000), "data_format": "COMPACT"}).json()
+        trows = (tr.get("contents") or [{}])[0].get("data_rows") or []
+        res = compare_rows(srows, trows, int(chk.get("dimensions", 0)),
+                           float(chk.get("tolerance", 0)), bool(chk.get("relative", False)))
+        res.update({"name": chk.get("name", "?"), "sisense_rows": len(srows),
+                    "thoughtspot_rows": len(trows)})
+        report.append(res)
+        all_ok = all_ok and res["ok"]
+        typer.echo(f"{'OK  ' if res['ok'] else 'DIFF'} {res['name']}: {res['matched']} rows "
+                   f"matched, {len(res['mismatched'])} values differ, "
+                   f"{len(res['only_sisense'])} only in Sisense, "
+                   f"{len(res['only_thoughtspot'])} only in ThoughtSpot")
+    if out:
+        Path(out).write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    raise SystemExit(0 if all_ok else 1)

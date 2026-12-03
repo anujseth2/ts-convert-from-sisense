@@ -74,7 +74,10 @@ uncalled `AGG_MAP` was deleted with BL-447). These rows are the reading to apply
 | Widget filter (Filters panel or a filtered item) | Mapped | search tokens; when the column also has a dashboard filter, a condition folded into each measure, because a Liveboard filter on a column replaces the tile's filter |
 | Widget `metadata.ignore` (ids / dimensions / all) | Mapped | `group_aggregate ( agg , G , query_filters ( ) - { [col] } )`; `all` → `group_aggregate ( agg , G , { } )` |
 | Disabled (hidden) panel item | Dropped | not part of the widget's query; converting it added hidden measures and changed a table's grain |
-| Dashboard filter bar → Liveboard chips | Mapped | member→`IN`, exclude→`NOT_IN` |
+| Dashboard filter bar → Liveboard chips | Mapped | chip `oper` + `values`: member→`in`, exclude→`not in`, ranges→`>=`/`>`/`<=`/`<`/`=`/`between` (a `generic_filter` block is dropped by ThoughtSpot on import; cluster-verified 2026-12-03) |
+| Dashboard relative-date filter (`last: {count, offset}`) | Mapped | `date_filter`: last 1 → `THIS_PERIOD`; last N (offset 0) → `LAST_N_PERIOD` N−1 + `include_current_period: true` (Sisense includes the current period, ThoughtSpot's `LAST_N_PERIOD` does not; cluster-verified 2026-12-03); offset 1 → `LAST_N_PERIOD` N. Other offsets and `next` → bare chip |
+| Widget value shown as a percentage (`format.mask.percent`) | Mapped | answer column `format: PERCENTAGE` with the same decimals |
+| Widget on a different Sisense data model than the bundle's | Flagged | NEEDS REVIEW, not converted (its fields would resolve against the wrong tables); convert that model's bundle and add the tile on it |
 | Numeric-range dashboard filter → chip preset | Mapped | single-sided from/to→`GE`/`LE`, fromNotEqual/toNotEqual→`GT`/`LT`; two-sided keeps BOTH bounds→`BW_INC`/`BW` (incl. mixed inclusive/exclusive — never collapses to one bound); equals→`EQ` (worked example) |
 | Dashboard → tabbed Liveboard | Mapped | one Liveboard; widgets become Answers |
 

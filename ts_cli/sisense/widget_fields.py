@@ -195,7 +195,10 @@ def measure_formulas(fields: list, scope: Scope, norm: dict, measures: set) -> t
             missing.append(label or "?")
             continue
         name = _unique_name(label, taken)
-        formulas.append({"id": f"formula_{name}", "name": name, "expr": expr})
+        formula = {"id": f"formula_{name}", "name": name, "expr": expr}
+        if f.get("percent_decimals") is not None:   # display only; stripped before emit
+            formula["_percent"] = f["percent_decimals"]
+        formulas.append(formula)
     return formulas, plain, status, notes, missing
 
 

@@ -1,44 +1,40 @@
-<!-- currency: sisense — 2026-07 (Sisense L2024.x JAQL) -->
-# Worked example — Sisense numeric-range dashboard filter → Liveboard filter chip
+<!-- currency: sisense — 2026-12 (Sisense L2024.x JAQL; chip form cluster-verified 2026-12-03) -->
+# Worked example — Sisense dashboard filter → Liveboard filter chip
 
 A Sisense dashboard filter bar carries interactive filters that apply across every widget.
-ThoughtSpot's equivalent is a **Liveboard filter chip** (a `generic_filter` on a column that
-scopes all vizzes). `ts sisense build-liveboard` extracts these from `dashboard.filters[]` and
-injects them into the emitted liveboard after `build_from_spec` returns. The hard case is a
-**numeric range**, because the flattened `values` list cannot express the bound semantics —
-the extractor reconstructs the operator from the raw Sisense filter subdict.
+ThoughtSpot's equivalent is a **Liveboard filter chip** (a filter on a column that scopes all
+vizzes). `ts sisense build-liveboard` extracts these from `dashboard.filters[]` and injects them
+into the emitted liveboard. A preset is written as the chip's own `oper` + `values`.
 
-## The mapping (from `answers.py._range_generic_filter`)
+> **Not `generic_filter`.** A chip carrying a `generic_filter {oper, values}` block imports
+> without an error, but ThoughtSpot drops the block: the chip opens unfiltered. The
+> `oper`/`values` form below is stored and filters (live-verified 2026-12-03 on `in`,
+> `not in`, `>=` and `between`). The exclude operator is `not in` with a space.
 
-A Sisense range filter's `raw` keys map to a ThoughtSpot `generic_filter {oper, values}`:
+## The mapping (from `answers.py._chip_from_filter`)
 
-| Sisense raw keys | ThoughtSpot `oper` | Meaning |
+| Sisense filter | Chip `oper` | Meaning |
 |---|---|---|
-| `equals` | `EQ` | exact match |
-| `from` **and** `to` | `BW_INC` | between, inclusive |
-| `fromNotEqual` **and** `toNotEqual` | `BW` | between, exclusive |
-| `from` only | `GE` | ≥ inclusive lower bound |
-| `fromNotEqual` only | `GT` | > exclusive lower bound |
-| `to` only | `LE` | ≤ inclusive upper bound |
-| `toNotEqual` only | `LT` | < exclusive upper bound |
+| `members` | `in` | any of the values |
+| `exclude.members` | `not in` | none of the values |
+| `equals` | `=` | exact match |
+| `from` **and** `to` | `between` | between, inclusive |
+| `fromNotEqual` **and** `toNotEqual` | `between` | ThoughtSpot has no exclusive between; both bounds are kept, inclusive |
+| a mixed two-sided range (`from` + `toNotEqual`) | `between` | both bounds kept, inclusive |
+| `from` only | `>=` | inclusive lower bound |
+| `fromNotEqual` only | `>` | exclusive lower bound |
+| `to` only | `<=` | inclusive upper bound |
+| `toNotEqual` only | `<` | exclusive upper bound |
+| `last: {count, offset}` (relative date) | `date_filter` | see SKILL.md Step 3: last 1 → `THIS_PERIOD`, last N → `LAST_N_PERIOD` N−1 + `include_current_period: true` |
 
-Precedence matters: `equals` wins first; a two-sided inclusive range (`from`+`to`) becomes
-`BW_INC` before any single-bound rule fires.
+Values are written as strings; ThoughtSpot compares them with the column's type.
 
 ## Example
 
-Sisense dashboard filter on `[Orders.Revenue]`, "greater than or equal to 1000, less than 5000":
+Sisense dashboard filter on `[Orders.Revenue]`, between 1000 and 5000:
 ```json
-{
-  "jaql": {
-    "dim": "[Orders.Revenue]",
-    "filter": { "from": 1000, "toNotEqual": 5000 }
-  }
-}
+{ "jaql": { "dim": "[Orders.Revenue]", "filter": { "from": 1000, "to": 5000 } } }
 ```
-`from` is inclusive and `toNotEqual` is exclusive, so this is **not** a clean `BW_INC`/`BW`
-pair (mixed inclusivity). The single-bound fallback fires in order and picks the inclusive
-lower bound first → `GE 1000`. (A pure two-sided range would use `from`+`to` → `BW_INC`.)
 
 Emitted Liveboard filter chip:
 ```yaml
@@ -46,16 +42,15 @@ Emitted Liveboard filter chip:
   is_mandatory: false
   is_single_value: false
   display_name: ""
-  generic_filter:
-    oper: GE
-    values: [1000]
+  oper: between
+  values: ["1000", "5000"]
 ```
 
-A clean inclusive range `{ "from": 1000, "to": 5000 }` instead yields:
+An exclude filter `{ "exclude": { "members": ["TEST", "DEMO"] } }` on `[Company_D.ParentCompanyCode]`:
 ```yaml
-  generic_filter:
-    oper: BW_INC
-    values: [1000, 5000]
+- column: [ParentCompanyCode]
+  oper: not in
+  values: [TEST, DEMO]
 ```
 
 ## Gotchas (from the code)
@@ -64,9 +59,7 @@ A clean inclusive range `{ "from": 1000, "to": 5000 }` instead yields:
   filter whose column is not on the model is dropped (a measure-range filter on a formula not
   materialised as a column disappears). It retries on the date-hierarchy base name
   (`Date (Calendar)` → `Date`) before dropping.
-- **member / exclude are separate kinds.** `members` → `IN`, `exclude.members` → `NOT_IN` — not
-  range operators.
-- **Unrecognised presets still produce a bare chip.** An `all` / relative-date / unknown preset
-  yields a column-only interactive chip (no `generic_filter`) so nothing is silently dropped.
+- **Unrecognised presets still produce a bare chip.** An `all` / unmapped relative-date / unknown
+  preset yields a column-only interactive chip so nothing is silently dropped.
 - **A per-attribute top-N is NOT a chip.** `top`/`bottom` filters are per-widget (baked into the
   widget answer as `top N`), so the liveboard-chip extractor skips them.

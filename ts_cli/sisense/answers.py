@@ -222,6 +222,15 @@ def _widget_answer(widget, idx, tab, model_name, model_fqn, ctx, build_answer):
     if ct is None:                                    # text/no-chart widget -> skip
         return None, None, {"page": tab, "visual": title, "ts_chart": "(skipped)",
                             "status": "Skipped", "note": note}
+    ds, own = widget.get("datasource") or "", ctx.get("source") or ""
+    if ds and own and ds.lower() != own.lower():
+        # A bundle carries ONE data model; this widget queries another. Its fields may
+        # resolve by name against the wrong tables, so it is not converted (flag, don't
+        # downgrade): convert that model's bundle too and add this tile against it.
+        return None, None, {"page": tab, "visual": title, "ts_chart": ct or "(skipped)",
+                            "status": "NEEDS REVIEW",
+                            "note": (f"reads Sisense data model '{ds}', not '{own}' (this "
+                                     "bundle's); convert that model and add this tile on it")}
     r = _widget_columns(widget, ct, ctx)
     ct = r["ct"]
     fnames = [f["name"] for f in r["formulas"]]
@@ -263,13 +272,20 @@ def _decorate(ans: dict, ct: str, r: dict) -> None:
     if r["search"]:
         ans["search_query"] = (ans["search_query"] + " " + " ".join(r["search"])).strip()
     if r["formulas"]:
+        pct = {f["name"]: f.pop("_percent") for f in r["formulas"] if "_percent" in f}
         ans["formulas"] = r["formulas"]
+        for col in ans.get("answer_columns", []):    # Sisense showed these as percentages
+            if col.get("name") in pct:
+                col["format"] = {"category": "PERCENTAGE", "isCategoryEditable": True,
+                                 "percentageFormatConfig": {"decimals": float(pct[col["name"]]),
+                                                            "removeTrailingZeroes": False}}
 
 
 def _widget_ctx(inv: dict, column_names, measure_names) -> dict:
     """What every widget resolves against: the Model's names and the Liveboard filters."""
     chips = extract_liveboard_filters(inv, column_names, measure_names)
     return {"norm": {n.lower(): n for n in (column_names or [])},
+            "source": inv.get("source") or "",
             "measures": set(measure_names or []),
             "dash_filters": (inv.get("dashboard") or {}).get("filters") or [],
             "lb_cols": {c["column"][0] for c in chips}}
@@ -309,6 +325,10 @@ def build_liveboard_result(inv: dict, model_name: str, model_fqn=None, column_na
 # --------------------------------------------------------------------------- #
 # Sisense-local injection: dashboard filter bar -> Liveboard filter chips
 # --------------------------------------------------------------------------- #
+_CHIP_OPER = {"EQ": "=", "GE": ">=", "GT": ">", "LE": "<=", "LT": "<",
+              "BW_INC": "between", "BW": "between"}
+
+
 def _range_generic_filter(raw: dict):
     """Sisense numeric range dict -> a ThoughtSpot generic_filter {oper, values}, or None.
 
@@ -352,29 +372,75 @@ def _resolve_exposed_col(dim, cols: set, measures: set, check_exposure: bool):
     return None
 
 
+_DATE_PERIOD = {"days": "DAY", "day": "DAY", "weeks": "WEEK", "week": "WEEK",
+                "months": "MONTH", "month": "MONTH", "quarters": "QUARTER", "quarter": "QUARTER",
+                "years": "YEAR", "year": "YEAR"}
+
+
+def relative_date_filter(sf: dict) -> dict | None:
+    """A Sisense relative-date preset -> a Liveboard ``date_filter``, or None (bare chip).
+
+    Sisense "last N <level>" with offset 0 INCLUDES the current period; ThoughtSpot's
+    LAST_N_PERIOD excludes it (live-verified 2026-12-03: "last 6 months" on Dec 3 kept
+    Jun-Nov). So last 1 -> THIS_PERIOD, last N -> LAST_N_PERIOD N-1 + include_current_period
+    (kept exactly Jul-Dec), and offset 1 (ends with the previous period) -> LAST_N_PERIOD N.
+    Other offsets and "next" have no verified form and stay a bare chip."""
+    if sf.get("operator") != "last":
+        return None
+    period = _DATE_PERIOD.get(str(sf.get("level") or "").lower())
+    spec = (sf.get("values") or [None])[0]
+    if not period or not isinstance(spec, dict):
+        return None
+    try:
+        n, offset = int(spec.get("count")), int(spec.get("offset") or 0)
+    except (TypeError, ValueError):
+        return None
+    if n < 1:
+        return None
+    if offset == 0 and n == 1:
+        return {"type": "THIS_PERIOD", "date_period": period, "oper": "="}
+    if offset == 0:
+        return {"type": "LAST_N_PERIOD", "date_period": period, "number": n - 1, "oper": "=",
+                "include_current_period": True}
+    if offset == 1:
+        return {"type": "LAST_N_PERIOD", "date_period": period, "number": n, "oper": "="}
+    return None
+
+
 def _chip_from_filter(sf: dict, col: str) -> dict:
     """One resolved Sisense filter -> a ThoughtSpot Liveboard filter chip.
 
-    member -> generic_filter IN; exclude -> NOT_IN; numeric range -> GE/GT/LE/LT/BW_INC/BW/EQ.
-    Any other preset (all / relative-date / unknown) yields a bare interactive chip."""
+    member -> ``oper: in``; exclude -> ``oper: not in``; numeric range -> ``>=``/``>``/``<=``/
+    ``<``/``=``/``between``; relative date -> date_filter (relative_date_filter). Any other
+    preset (all / unmapped relative date / unknown) yields a bare interactive chip.
+
+    Presets use the chip's own ``oper`` + ``values``: a ``generic_filter`` block imports
+    without error but ThoughtSpot drops it, so the chip opened unfiltered (live-verified
+    2026-12-03; the oper/values form is stored and filters, incl. ``not in`` with a space)."""
     chip = {"column": [col], "is_mandatory": False,
             "is_single_value": False, "display_name": ""}
     kind = sf.get("kind")
     values = sf.get("values") or []
     if kind == "member" and values:
-        chip["generic_filter"] = {"oper": "IN", "values": [str(v) for v in values]}
+        chip.update({"oper": "in", "values": [str(v) for v in values]})
     elif kind == "exclude" and values:
-        chip["generic_filter"] = {"oper": "NOT_IN", "values": [str(v) for v in values]}
+        chip.update({"oper": "not in", "values": [str(v) for v in values]})
     elif kind == "range":
         gf = _range_generic_filter(sf.get("raw"))
         if gf:
-            chip["generic_filter"] = gf
+            # ThoughtSpot has no both-exclusive between: BW keeps both bounds, inclusive
+            # (the boundary inclusivity gap is tracked in open-items).
+            chip.update({"oper": _CHIP_OPER[gf["oper"]], "values": [str(v) for v in gf["values"]]})
+    elif kind == "relative_date":
+        df = relative_date_filter(sf)
+        if df:
+            chip["date_filter"] = df
     return chip
 
 
 def extract_liveboard_filters(inv: dict, column_names=None, measure_names=None) -> list:
     """Sisense DASHBOARD-level filters (the interactive filter bar) -> ThoughtSpot Liveboard
-    filter chips that apply across every viz. member -> generic_filter IN; exclude -> NOT_IN;
+    filter chips that apply across every viz. member -> ``in``; exclude -> ``not in``;
     numeric range -> GE/GT/LE/LT/BW_INC/BW/EQ. A top-N is per-viz (baked into a widget answer),
     not a liveboard chip, so it is skipped here.
 

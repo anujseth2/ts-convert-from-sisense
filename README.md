@@ -28,6 +28,11 @@ that, this version includes:
   its own table's column.
 - **A number is summed only when a widget sums it.** Otherwise it is a per-row value, so
   rates and prices are never added up.
+- **Relative-date filters keep the current period,** as Sisense does ("last 6 months"
+  includes this month), and percentages keep their percent format.
+- **After the conversion,** `agents/cli/ts-convert-from-sisense/references/post-conversion-checklist.md`
+  lists the work the converter cannot do for you, and `validate-against-sisense.md` with
+  `ts sisense compare` checks the numbers against Sisense before handover.
 
 Anything that can't be converted exactly is marked NEEDS REVIEW in `mapping.json` and in
 the build output, with the reason. It is never silently downgraded.
@@ -101,6 +106,13 @@ connection):
 ```bash
 ts tml import --dir out/ --pattern '*.tml' --order tableau --policy ALL_OR_NONE --profile <name>
 ts tml verify-render <liveboard-guid> --profile <name>
+```
+
+Then check the numbers against Sisense (see `references/validate-against-sisense.md`):
+
+```bash
+SISENSE_URL=https://acme.sisense.com SISENSE_TOKEN=... \
+  ts sisense compare --checks checks.json --profile <name>
 ```
 
 `agents/cli/ts-convert-from-sisense/SKILL.md` has the full procedure: review gates,

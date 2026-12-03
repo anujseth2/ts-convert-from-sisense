@@ -270,6 +270,7 @@ def _classify_filter(jaql: dict) -> dict | None:
         hit = classify(f, dim)
         if hit is not None:
             hit["datatype"] = jaql.get("datatype") or ""
+            hit["level"] = jaql.get("level")
             return hit
     return {"kind": "unknown", "dim": dim, "operator": ",".join(f.keys()), "values": [], "raw": f}
 
@@ -283,6 +284,10 @@ def parse_widget(widget: dict, warnings: list) -> dict:
             field = _jaql_to_field(jaql)
             if field:
                 field["panel"] = pname
+                mask = ((item.get("format") or {}).get("mask") or {})
+                if mask.get("percent"):          # shown as a percentage in Sisense
+                    dec = mask.get("decimals")
+                    field["percent_decimals"] = dec if isinstance(dec, (int, float)) else 1
                 fields.append(field)
             if jaql.get("filter"):
                 sf = _classify_filter(jaql)
@@ -299,6 +304,7 @@ def parse_widget(widget: dict, warnings: list) -> dict:
         "filters": filters,
         "ignore": _ignore(widget),
         "disabled_items": _disabled_count(widget),
+        "datasource": ((widget.get("datasource") or {}).get("title") or ""),
     }
 
 

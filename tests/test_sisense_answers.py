@@ -97,14 +97,15 @@ def test_filter_member_in():
     assert len(chips) == 1
     c = chips[0]
     assert c["column"] == ["Country"]
-    assert c["generic_filter"] == {"oper": "IN", "values": ["US", "CA"]}
+    assert (c["oper"], c["values"]) == ("in", ["US", "CA"])
+    assert "generic_filter" not in c          # ThoughtSpot drops generic_filter on import
 
 
 def test_filter_exclude_not_in():
     inv = _dash([{"kind": "exclude", "dim": "[country.Country]", "operator": "exclude",
                   "values": ["XX"], "raw": {"exclude": {"members": ["XX"]}}}])
     chips = extract_liveboard_filters(inv)
-    assert chips[0]["generic_filter"] == {"oper": "NOT_IN", "values": ["XX"]}
+    assert (chips[0]["oper"], chips[0]["values"]) == ("not in", ["XX"])
 
 
 def test_filter_range_presets():
@@ -119,34 +120,34 @@ def test_filter_range_presets():
          "values": [9], "raw": {"to": 9}},                              # single-sided -> LE
     ])
     chips = extract_liveboard_filters(inv)
-    gfs = [c["generic_filter"] for c in chips]
-    assert gfs[0] == {"oper": "BW_INC", "values": [10, 100]}
-    assert gfs[1] == {"oper": "EQ", "values": [42]}
-    assert gfs[2] == {"oper": "GE", "values": [5]}
-    assert gfs[3] == {"oper": "LE", "values": [9]}
+    gfs = [(c["oper"], c["values"]) for c in chips]
+    assert gfs[0] == ("between", ["10", "100"])
+    assert gfs[1] == ("=", ["42"])
+    assert gfs[2] == (">=", ["5"])
+    assert gfs[3] == ("<=", ["9"])
 
 
 def test_filter_exclusive_single_sided():
     inv = _dash([{"kind": "range", "dim": "[Commerce.Revenue]", "operator": "range",
                   "values": [0], "raw": {"fromNotEqual": 0}}])           # -> GT (exclusive)
     chips = extract_liveboard_filters(inv)
-    assert chips[0]["generic_filter"] == {"oper": "GT", "values": [0]}
+    assert (chips[0]["oper"], chips[0]["values"]) == (">", ["0"])
 
 
 def test_filter_mixed_two_sided_range_keeps_both_bounds():
     # [10, 100): a mixed inclusive/exclusive range must NOT collapse to an open-ended GE 10.
     inv = _dash([{"kind": "range", "dim": "[Commerce.Revenue]", "operator": "range",
                   "values": [10, 100], "raw": {"from": 10, "toNotEqual": 100}}])
-    gf = extract_liveboard_filters(inv)[0]["generic_filter"]
-    assert gf["values"] == [10, 100]                 # both bounds retained (no silent drop)
-    assert gf["oper"] in ("BW_INC", "BW")
+    gf = extract_liveboard_filters(inv)[0]
+    assert gf["values"] == ["10", "100"]             # both bounds retained (no silent drop)
+    assert gf["oper"] == "between"
 
 
 def test_filter_both_exclusive_two_sided():
     inv = _dash([{"kind": "range", "dim": "[Commerce.Revenue]", "operator": "range",
                   "values": [10, 100], "raw": {"fromNotEqual": 10, "toNotEqual": 100}}])
-    gf = extract_liveboard_filters(inv)[0]["generic_filter"]
-    assert gf == {"oper": "BW", "values": [10, 100]}
+    gf = extract_liveboard_filters(inv)[0]
+    assert (gf["oper"], gf["values"]) == ("between", ["10", "100"])
 
 
 def test_filter_top_n_skipped_and_exposure_check():

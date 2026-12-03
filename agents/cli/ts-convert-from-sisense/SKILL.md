@@ -38,6 +38,8 @@ Ask one question at a time for **dependent** decisions (where the next depends o
 | [../ts-profile-thoughtspot/SKILL.md](../ts-profile-thoughtspot/SKILL.md) | ThoughtSpot auth setup |
 | [references/coverage-matrix.md](references/coverage-matrix.md) | Mapped/unmapped JAQL + widget construct matrix |
 | [references/open-items.md](references/open-items.md) | Known quirks / unverified items |
+| [references/post-conversion-checklist.md](references/post-conversion-checklist.md) | **Step 5.** The work after conversion: source completeness, duplicates, cube business rules, formulas, dates, filters, Sisense artifacts, deploy; what stays manual |
+| [references/validate-against-sisense.md](references/validate-against-sisense.md) | **Step 6.** Compare the numbers with Sisense through JAQL (`ts sisense compare`) |
 
 ## Prerequisites
 
@@ -108,8 +110,14 @@ Widgets become Answers on the tabbed Liveboard: the Sisense widget type picks th
 panels map to roles (Categories→x, Break-by→color, Values→y); a date `level` becomes a
 matching date bucket (`months`→MONTHLY) so it sorts chronologically; a per-attribute top-N is
 baked into the widget answer; hidden (`disabled`) panel items are left out. The dashboard
-filter bar becomes cross-viz Liveboard filter chips (member→IN, exclude→NOT_IN, numeric
-range→GE/GT/LE/LT/BW_INC/BW/EQ — see the worked example).
+filter bar becomes cross-viz Liveboard filter chips, written as the chip's own `oper` +
+`values` (member→`in`, exclude→`not in`, numeric range→`>=`/`>`/`<=`/`<`/`=`/`between` — a
+`generic_filter` block imports but ThoughtSpot drops it; see the worked example; a relative date becomes a
+`date_filter`: last 1 → `THIS_PERIOD`, last N → `LAST_N_PERIOD` N−1 with
+`include_current_period: true`, because Sisense counts the current period and ThoughtSpot's
+`LAST_N_PERIOD` does not). A widget measure Sisense shows as a percentage gets a `PERCENTAGE`
+format with the same decimals. A widget that reads a different Sisense data model than the
+bundle's is not converted and is flagged NEEDS REVIEW: convert that model too.
 
 Widget measures become **Answer formulas** (rules in the mapping doc, "Widget measures →
 Answer formulas"):
@@ -155,12 +163,27 @@ Approximated / NEEDS REVIEW / Skipped), plus `warnings`. Hand it to the user as 
 deliverable, calling out every NEEDS REVIEW row (window/time-intelligence formulas, unknown
 widgets, unresolved fields) for manual rebuild.
 
+### Step 5 — Post-conversion checklist
+Work through [references/post-conversion-checklist.md](references/post-conversion-checklist.md)
+with the user. It covers what the converter cannot know: whether the source tables are
+complete, duplicate rows, business rules buried in the cube SQL, formula and date pitfalls,
+filter behavior, Sisense numbers that are artifacts, and deployment across orgs. Its last
+section states what stays manual.
+
+### Step 6 — Validate against Sisense
+A dashboard is not done until its numbers match Sisense. Follow
+[references/validate-against-sisense.md](references/validate-against-sisense.md): write a
+checks file (headline total, each measure by its main dimension, a month over time, a detail
+slice, every self-filtered measure) and run `ts sisense compare`. Explain or fix every
+difference before handing over.
+
 ---
 
 ## Changelog
 
 | Version | Date | Summary |
 |---|---|---|
+| 1.2.0 | 2026-12-03 | **Post-conversion work is part of the skill.** New Step 5 checklist and Step 6 validation against Sisense, with a `ts sisense compare` command that runs the same question as JAQL and as a ThoughtSpot search and diffs every value. Dashboard filter presets are kept: chips were written as `generic_filter`, which ThoughtSpot drops on import, so member/exclude/range chips opened unfiltered; they now use the chip's own `oper` + `values`. Relative-date dashboard filters become date chips that include the current period, as Sisense does (ThoughtSpot's `LAST_N_PERIOD` excludes it; verified on a cluster). Widget measures Sisense shows as percentages get a `PERCENTAGE` format. A widget on a different Sisense data model is flagged instead of converted against the wrong tables |
 | 1.1.1 | 2026-12-02 | **Real cube fixes (first customer run).** A table imported through a query was named by its generated `tq_...` id, so import failed; the table's name is now the physical table. One physical table playing several roles merged into one table with ambiguous joins; each role is now an aliased model table. A column name several tables share kept only one copy, so a widget could read another table's column; every copy is kept (`Table Name`, compared case-insensitively) and widget/filter refs point at their own table. Numeric columns were SUM measures by default, so rates were added up; a number is now a measure only when a widget aggregates it. Verified by import and data read-back on a cluster (Databricks: use `--lower-db-table`) |
 | 1.1.0 | 2026-11-26 | **Widget measures reach ThoughtSpot (ts-cli 0.225.0).** A widget's formula measures were reported as unmapped and the tile dropped, so a Sisense indicator never converted; they are now Answer formulas. A measured value `(agg, [Dim])` was copied verbatim as a tuple ThoughtSpot cannot parse and marked Migrated; it is now `group_aggregate` over a conditional aggregate that drops query filters on `[Dim]`. Widget filters reach the search, or fold into the measures when the column also has a Liveboard filter; `metadata.ignore` maps to `group_aggregate` filter sets; indicators are KPI tiles with a y axis; pivots without a Columns panel, or with a member list on it, are flat `TABLE_MODE` grids; hidden panel items are dropped. Verified by import and data read-back on a cluster (open-item #6). New guidance for SQL views that union timestamps (open-item #7) |
 | 1.0.8 | 2026-11-08 | **The aggregation table no longer maps `count` to `COUNT_DISTINCT` (BL-447).** Sisense `count` is a distinct count; the mapping doc and coverage matrix now give the `unique count` formula, as invariant I5 requires. The uncalled `AGG_MAP` / `translate_agg` behind that row was deleted; no Model output changes |
