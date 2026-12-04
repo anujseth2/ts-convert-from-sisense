@@ -102,6 +102,7 @@ _ENV_VAR_TEMPLATES: dict[tuple[str, str], str] = {
     ("tableau", "password"): "TABLEAU_PASSWORD_{SLUG}",
     ("tableau", "pat"): "TABLEAU_PAT_SECRET_{SLUG}",
     ("dbt-cloud", "token"): "DBT_CLOUD_TOKEN_{SLUG}",
+    ("sisense", "token"): "SISENSE_TOKEN_{SLUG}",
 }
 
 # Public — for reference by skills/docs that need to enumerate known
@@ -251,6 +252,7 @@ PROFILE_PATHS: dict[str, Path] = {
     "databricks": Path.home() / ".claude" / "databricks-profiles.json",
     "tableau": Path.home() / ".claude" / "tableau-profiles.json",
     "dbt-cloud": Path.home() / ".claude" / "dbt-cloud-profiles.json",
+    "sisense": Path.home() / ".claude" / "sisense-profiles.json",
 }
 
 

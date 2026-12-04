@@ -1,8 +1,9 @@
 # ts-convert-from-sisense
 
-Converts a Sisense dashboard into ThoughtSpot. It reads an offline Sisense bundle
-(`{dashboard, widgets, datamodel}` as JSON) and writes Table and Model TML, one Answer per
-widget and a tabbed Liveboard, then lints and imports them into ThoughtSpot.
+Converts a Sisense dashboard into ThoughtSpot. It connects to Sisense and ThoughtSpot, fetches
+the dashboard, its widgets and data model (or reads a saved bundle JSON), and writes Table and
+Model TML, one Answer per widget and a tabbed Liveboard, then lints and imports them into
+ThoughtSpot and compares the numbers with Sisense.
 
 The conversion handles JAQL aggregations and the deterministic formula subset. On top of
 that, this version includes:
@@ -82,12 +83,27 @@ ln -s "$PWD/agents/cli/ts-profile-thoughtspot" ~/.claude/skills/ts-profile-thoug
 ln -s "$PWD/agents/shared" ~/.claude/shared
 ```
 
-Then set up a ThoughtSpot profile with `/ts-profile-thoughtspot` or `ts profiles add`.
-Credentials stay in the OS keychain and are never written to a file.
+Then set up a ThoughtSpot profile with `/ts-profile-thoughtspot` or `ts profiles add`, and a
+Sisense connection:
+
+```bash
+ts sisense connect --name "My Sisense" --url https://acme.sisense.com
+```
+
+It prints a command that stores your Sisense API token in the OS keychain; run it in your own
+terminal, then `ts sisense status`. Credentials stay in the OS keychain and are never written
+to a file. The skill checks both connections at the start of every run.
 
 ## Run
 
-Here is the offline part, run on the sample bundle:
+Fetch a dashboard from Sisense:
+
+```bash
+ts sisense dashboards --search pipeline
+ts sisense fetch --dashboard <oid or dashboard URL> -o out/dashboard.bundle.json
+```
+
+Then convert it. Here it is on the sample bundle:
 
 ```bash
 mkdir -p out
@@ -116,8 +132,7 @@ ts tml verify-render <liveboard-guid> --profile <name>
 Then check the numbers against Sisense (see `references/validate-against-sisense.md`):
 
 ```bash
-SISENSE_URL=https://acme.sisense.com SISENSE_TOKEN=... \
-  ts sisense compare --checks checks.json --profile <name>
+ts sisense compare --checks checks.json --profile <name>
 ```
 
 `agents/cli/ts-convert-from-sisense/SKILL.md` has the full procedure: review gates,

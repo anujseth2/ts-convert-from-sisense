@@ -222,36 +222,26 @@ def build_liveboard_cmd(
 def compare_cmd(
     checks: str = typer.Option(..., "--checks", help="checks.json (see references/validate-against-sisense.md)"),
     profile: str = typer.Option(None, "--profile", help="ThoughtSpot profile"),
+    sisense_profile: str = typer.Option(None, "--sisense-profile",
+                                        help="Sisense profile (default: the first one)"),
     out: str = typer.Option(None, "--out", "-o", help="Write the full report JSON here"),
 ) -> None:
     """Run each check in Sisense (JAQL) and ThoughtSpot (search data) and diff the numbers.
 
-    Sisense connection: env SISENSE_URL (e.g. https://acme.sisense.com) and SISENSE_TOKEN
-    (an API token for a user who sees the data). ThoughtSpot: the --profile (TS_ORG selects
-    a non-default org). Exits 1 when any check differs."""
-    import os
-
-    import requests
-
+    Sisense: the --sisense-profile from `ts sisense connect` (or env SISENSE_URL +
+    SISENSE_TOKEN). ThoughtSpot: the --profile (TS_ORG selects a non-default org). Exits 1
+    when any check differs."""
     from ts_cli.client import ThoughtSpotClient, resolve_profile
+    from ts_cli.sisense.client import SisenseClient
     from ts_cli.sisense.compare import compare_rows, sisense_rows
 
-    base, token = os.environ.get("SISENSE_URL", "").rstrip("/"), os.environ.get("SISENSE_TOKEN")
-    if not base or not token:
-        typer.echo("Set SISENSE_URL and SISENSE_TOKEN.", err=True)
-        raise SystemExit(2)
+    sis = SisenseClient(sisense_profile)
     spec = json.loads(Path(checks).read_text(encoding="utf-8"))
     client = ThoughtSpotClient(resolve_profile(profile))
     report, all_ok = [], True
     for chk in spec:
         s, t = chk["sisense"], chk["thoughtspot"]
-        ds = s["datasource"]
-        resp = requests.post(f"{base}/api/datasources/{requests.utils.quote(ds)}/jaql",
-                             headers={"Authorization": f"Bearer {token}"}, timeout=300,
-                             json={"datasource": ds, "metadata": s["metadata"],
-                                   "count": s.get("count", 100000)})
-        resp.raise_for_status()
-        srows = sisense_rows(resp.json())
+        srows = sisense_rows(sis.jaql(s["datasource"], s["metadata"], s.get("count", 100000)))
         tr = client.post("/api/rest/2.0/searchdata", json={
             "query_string": t["query"], "logical_table_identifier": t["source"],
             "record_size": t.get("record_size", 100000), "data_format": "COMPACT"}).json()
@@ -362,3 +352,78 @@ def fit_warehouse_cmd(
         "columns_retyped": sum(len(r["retyped"]) for r in report),
         "measures_to_attribute": sum(len(r["to_attribute"]) for r in report),
         "columns_missing": sum(len(r["missing"]) for r in report)}))
+
+
+@app.command("connect")
+def connect_cmd(
+    name: str = typer.Option(..., "--name", help="A name for this Sisense server"),
+    url: str = typer.Option(..., "--url", help="Sisense URL, e.g. https://acme.sisense.com"),
+) -> None:
+    """Save a Sisense connection profile and print how to store its API token.
+
+    The profile file holds the name and URL only. The token goes into the OS keychain with
+    the printed command, run by the user in their own terminal (never pasted into a chat).
+    Get a token in Sisense: profile menu > REST API > Authentication > login, or an admin
+    can issue one. Then run `ts sisense status` to test."""
+    import platform as plat
+
+    from ts_cli.profile_ops import keychain_store_commands
+    from ts_cli.sisense.client import ACCOUNT, profile_entry, save_profile
+
+    entry = profile_entry(name, url)
+    path = save_profile(entry)
+    os_key = {"Darwin": "darwin", "Windows": "windows"}.get(plat.system(), "linux")
+    typer.echo(json.dumps({
+        "profile": name, "url": entry["url"], "profiles_file": str(path),
+        "store_token_command": keychain_store_commands(entry["keychain_service"],
+                                                       ACCOUNT)[os_key],
+        "or_env_var": entry["token_env"],
+        "next": "run the command with VALUE replaced by the token, then `ts sisense status`"},
+        indent=2))
+
+
+@app.command("status")
+def status_cmd(
+    sisense_profile: str = typer.Option(None, "--sisense-profile", help="Sisense profile"),
+) -> None:
+    """Test the Sisense connection: prints the URL and how many dashboards the token sees."""
+    from ts_cli.sisense.client import SisenseClient
+    c = SisenseClient(sisense_profile)
+    n = len(c.get("/api/v1/dashboards?fields=oid"))
+    typer.echo(json.dumps({"ok": True, "url": c.url, "dashboards_visible": n}))
+
+
+@app.command("dashboards")
+def dashboards_cmd(
+    sisense_profile: str = typer.Option(None, "--sisense-profile", help="Sisense profile"),
+    search: str = typer.Option(None, "--search", help="Only titles containing this text"),
+) -> None:
+    """List the dashboards the Sisense user can see: oid, title and data model."""
+    from ts_cli.sisense.client import SisenseClient
+    rows = [{"oid": d.get("oid"), "title": d.get("title"),
+             "datamodel": (d.get("datasource") or {}).get("title")}
+            for d in SisenseClient(sisense_profile).dashboards()
+            if not search or search.lower() in (d.get("title") or "").lower()]
+    typer.echo(json.dumps(sorted(rows, key=lambda r: (r["title"] or "").lower()), indent=2))
+
+
+@app.command("fetch")
+def fetch_cmd(
+    dashboard: str = typer.Option(..., "--dashboard", "-d", help="Dashboard id or URL"),
+    out: str = typer.Option(..., "--out", "-o", help="Bundle JSON to write"),
+    sisense_profile: str = typer.Option(None, "--sisense-profile", help="Sisense profile"),
+) -> None:
+    """Fetch a dashboard, its widgets and its data model from Sisense into a bundle JSON,
+    the input build-model and build-liveboard read."""
+    from ts_cli.sisense.client import SisenseClient
+    b = SisenseClient(sisense_profile).bundle(dashboard)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps(b), encoding="utf-8")
+    other = sorted({(w.get("datasource") or {}).get("title") for w in b["widgets"]}
+                   - {b["dashboard"]["datasource"]["title"], None})
+    typer.echo(json.dumps({
+        "bundle": out, "dashboard": b["dashboard"].get("title"),
+        "datamodel": b["dashboard"]["datasource"]["title"], "widgets": len(b["widgets"]),
+        "tables": sum(len(d.get("schema", {}).get("tables", []))
+                      for d in b["datamodel"].get("datasets", [])),
+        "widgets_on_other_datamodels": other}))

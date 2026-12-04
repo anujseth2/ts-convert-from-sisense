@@ -6,8 +6,8 @@ two screens side by side.
 
 ## What you need
 
-- A Sisense API token for a user who can see the data: `SISENSE_URL` (for example
-  `https://acme.sisense.com`) and `SISENSE_TOKEN`. A viewer works, but Sisense data
+- A Sisense connection (`ts sisense connect`, SKILL.md Step 0) for a user who can see the
+  data; env vars `SISENSE_URL` + `SISENSE_TOKEN` also work. A viewer works, but Sisense data
   security applies: a user restricted to some tenants only sees those rows, so compare the
   same tenants in ThoughtSpot.
 - A ThoughtSpot profile (`ts profiles add`). Set `TS_ORG` to the org id to check a
@@ -72,9 +72,7 @@ dimensions first and the same measures after them, in the same order:
 ## Run
 
 ```bash
-export SISENSE_URL=https://acme.sisense.com
-export SISENSE_TOKEN=...
-ts sisense compare --checks checks.json --profile <name> -o compare_report.json
+ts sisense compare --checks checks.json --profile <name> [--sisense-profile <name>] -o compare_report.json
 ```
 
 Each check prints `OK` or `DIFF` with the rows matched, values that differ and rows found on

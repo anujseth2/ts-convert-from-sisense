@@ -33,14 +33,13 @@ review signal. Driving `build_answer` directly makes the chart mapping correct o
 **independent of #255**. The Sisense dashboard filter bar is injected as `liveboard.filters`
 chips after emission. Live-render fidelity of the emitted TML is covered by #1 / #5.
 
-## #3 — Live Sisense REST fetch not built — DEFERRED
+## #3 — Live Sisense REST fetch — DONE (1.4.0)
 
-The converter consumes an **offline bundle JSON** (`{dashboard, widgets, datamodel}`) already on
-disk; there is no command that pulls a dashboard, its widgets, and the datamodel directly from a
-Sisense server's REST API. A user must assemble the bundle from a Sisense export first. A future
-`ts sisense fetch` (following the `.claude/rules/ts-cli.md` "new command" flow: MCP-spec the
-Sisense REST endpoints, verify live, then add the command) would close this. Deferred — the
-offline path is the intended v1 surface.
+`ts sisense fetch --dashboard <oid or URL>` builds the bundle from `GET /api/v1/dashboards/{oid}`,
+`GET /api/v1/dashboards/{oid}/widgets` and `GET /api/v2/datamodels/{oid}/schema` (the data model
+found by the dashboard's `datasource.title`), the same shapes as a saved bundle, import queries
+included. Verified on a production Sisense server. Whether a viewer token may read the data
+model schema is not verified; a refusal names the role to ask for.
 
 ## #4 — JAQL formula subset breadth — TO VERIFY on real dashboards
 

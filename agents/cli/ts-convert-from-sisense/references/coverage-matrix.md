@@ -104,4 +104,4 @@ the original Sisense expression preserved.
 | Cyclic date parts (day-of-week, month-of-year as a `level`) | Dropped | no clean date-bucket equivalent |
 | `richtexteditor` / text widget | Dropped | not a data visual — no Answer emitted |
 | Measured value or widget filter with a member list on a date column, a relative-date or ranking filter | Flagged | NEEDS REVIEW: no condition form (the measure is left out of the tile, the note names the filter) |
-| Live Sisense REST fetch | Not implemented | offline bundle only (open-item #3) |
+| Live Sisense REST fetch | Mapped | `ts sisense fetch` (dashboard, widgets, data model); a saved bundle still works |
