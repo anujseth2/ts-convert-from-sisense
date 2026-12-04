@@ -406,7 +406,7 @@ def build_model_tml(inv: dict, model_name: str, join_type: str, part: Counter,
 
 def assemble(inv: dict, overrides: dict, connection: str, db: str, schema: str,
              join_type: str = "LEFT_OUTER", lower_db_table: bool = False,
-             model_name: str | None = None) -> tuple:
+             model_name: str | None = None, db_column_case: str = "as-is") -> tuple:
     """Parsed inventory -> (files, mapping). Pure (no I/O): emits a Table TML per source
     table + one Model TML, and returns files = [(filename, tml_dict), ...] plus the
     mapping.json status dict. The connection block carries name only (never fqn)."""
@@ -429,13 +429,23 @@ def assemble(inv: dict, overrides: dict, connection: str, db: str, schema: str,
         by_phys.setdefault(t.get("physical") or t["id"], []).append(t)
     files: list = []
     table_rows: list = []
+    import_queries: list = []
     for physical, roles in by_phys.items():
         tml, _dropped = build_table_tml(roles[0], conn_name, dbn, sch, warnings, lower_db_table,
-                                        aggregated, roles)
+                                        aggregated, roles, db_column_case)
         name = _clean(physical)
         files.append((f"{_slug(name)}.table.tml", tml))
         role_note = ("; roles in the cube: " + ", ".join(r["id"] for r in roles)
                      if len(roles) > 1 or roles[0]["id"] != physical else "")
+        iq = next((r["import_query"] for r in roles if r.get("import_query")), None)
+        if iq:
+            import_queries.append({"table": name, "reason": iq["reason"], "sql": iq["sql"]})
+            table_rows.append({"name": name, "status": "NEEDS REVIEW", "note": (
+                f"Sisense builds this table with SQL ({iq['reason']}); no warehouse table "
+                f"holds it. Create a view '{tml['table']['db_table']}' from "
+                f"import_queries/{_slug(name)}.sql (written for the Sisense source, "
+                f"translate to the warehouse dialect){role_note}")})
+            continue
         table_rows.append({"name": name, "status": "Migrated",
                            "note": f"db_table '{tml['table']['db_table']}'{role_note}; verify"})
 
@@ -444,5 +454,6 @@ def assemble(inv: dict, overrides: dict, connection: str, db: str, schema: str,
     files.append((f"{_slug(m_name)}.model.tml", model_tml))
 
     mapping = {"model_name": m_name, "tables": table_rows, "relationships": rel_rows,
-               "measures": measure_rows, "warnings": warnings}
+               "measures": measure_rows, "import_queries": import_queries,
+               "warnings": warnings}
     return files, mapping

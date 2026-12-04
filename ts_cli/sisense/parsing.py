@@ -20,6 +20,8 @@ Verified JSON shapes (live Sisense Cloud trial, standalone converter):
 """
 from __future__ import annotations
 
+from ts_cli.sisense.import_query import read_import_query
+
 
 # --------------------------------------------------------------------------- #
 # Data types — Sisense Datamodels v2 column type codes -> normalized token
@@ -80,8 +82,8 @@ def _physical_table(raw_id, name):
 
     A Sisense table's ``id`` is normally the source table and its ``name`` the role it plays
     in the cube (id 'Recruiter_D', name 'JobOwner'). Tables Sisense imported through a query
-    get a generated ``tq_...`` id instead; for those the ``name`` is the real table
-    (id 'tq_h7R9cuNeB', name 'Company_D')."""
+    get a generated ``tq_...`` id instead; for those the ``name`` is used until the import
+    query says otherwise (see ``import_query.read_import_query``)."""
     if str(raw_id or "").startswith("tq_") and name:
         return name
     return raw_id or name
@@ -102,12 +104,22 @@ def _parse_table(t: dict, tables: list, col_by_oid: dict, table_by_oid: dict) ->
         while f"{t_id}_{n}" in taken:
             n += 1
         t_id = f"{t_id}_{n}"
+    columns = _parse_columns(t, col_by_oid, t_id)
+    physical = _physical_table(raw_id, t.get("name"))
+    iq = read_import_query((t.get("configOptions") or {}).get("importQuery"))
+    if iq and iq["kind"] == "table":           # plain select from one table: read it directly
+        physical = iq["table"]
+        for c in columns:
+            if c["name"] in (iq["columns"] or {}):
+                c["db_name"] = iq["columns"][c["name"]]
     tables.append({
         "id": t_id,
         "name": t.get("displayName") or t.get("name") or t_id,
-        "physical": _physical_table(raw_id, t.get("name")),
-        "columns": _parse_columns(t, col_by_oid, t_id),
+        "physical": physical,
+        "columns": columns,
         "sql_expression": t.get("expression") if t.get("type") == "custom" else None,
+        "import_query": ({"sql": iq["sql"], "reason": iq["reason"]}
+                         if iq and iq["kind"] == "query" else None),
     })
     if t_oid:
         table_by_oid[t_oid] = t_id

@@ -72,6 +72,9 @@ def build_model_cmd(
                                   help="Join type for relations (LEFT_OUTER keeps fact rows)"),
     lower_db_table: bool = typer.Option(False, "--lower-db-table",
                                         help="Lowercase db_table (Databricks folds unquoted names)"),
+    db_column_case: str = typer.Option("as-is", "--db-column-case",
+                                       help="as-is | upper | lower: case of db_column_name, to "
+                                            "match the warehouse (Snowflake usually upper)"),
     overrides: str = typer.Option(None, "--overrides",
                                   help="overrides.json (connection / model_name / spotter_enabled)"),
 ) -> None:
@@ -90,13 +93,25 @@ def build_model_cmd(
     bundle = _load_bundle(input_file)
     inv = parse_inventory(bundle)
     ov = json.loads(Path(overrides).read_text(encoding="utf-8")) if overrides else {}
+    if db_column_case not in ("as-is", "upper", "lower"):
+        typer.echo("--db-column-case must be as-is, upper or lower", err=True)
+        raise SystemExit(2)
     files, mapping = assemble(inv, ov, connection, database, schema, join_type,
-                              lower_db_table, model_name)
+                              lower_db_table, model_name, db_column_case)
 
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
     for fname, tml in files:
         (out_dir / fname).write_text(dump_tml_yaml(tml), encoding="utf-8")
+    if mapping["import_queries"]:
+        from ts_cli.sisense.tables import _slug
+        qdir = out_dir / "import_queries"
+        qdir.mkdir(exist_ok=True)
+        for q in mapping["import_queries"]:
+            (qdir / f"{_slug(q['table'])}.sql").write_text(
+                f"-- Sisense import query for {q['table']} ({q['reason']}).\n"
+                f"-- Create a warehouse view with this result, translated to its dialect.\n"
+                f"{q['sql']}\n", encoding="utf-8")
     (out_dir / "mapping.json").write_text(json.dumps(mapping, indent=2), encoding="utf-8")
 
     mr = mapping["measures"]
@@ -104,7 +119,8 @@ def build_model_cmd(
     def _n(rows, s):
         return sum(1 for r in rows if r.get("status") == s)
     typer.echo(json.dumps({
-        "tables": _n(mapping["tables"], "Migrated"), "model": 1, "measures": len(mr),
+        "tables": _n(mapping["tables"], "Migrated"),
+        "tables_need_view": _n(mapping["tables"], "NEEDS REVIEW"), "model": 1, "measures": len(mr),
         "migrated": _n(mr, "Migrated"), "approximated": _n(mr, "Approximated"),
         "needs_review": _n(mr, "NEEDS REVIEW")}))
     for w in mapping.get("warnings", []):
@@ -253,3 +269,96 @@ def compare_cmd(
     if out:
         Path(out).write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     raise SystemExit(0 if all_ok else 1)
+
+
+_AUTH_TYPES = ("SERVICE_ACCOUNT", "KEY_PAIR", "OAUTH_WITH_SERVICE_PRINCIPAL",
+               "PERSONAL_ACCESS_TOKEN", "IAM", "OAUTH_CLIENT_CREDENTIALS")
+
+
+@app.command("fit-warehouse")
+def fit_warehouse_cmd(
+    tml_dir: str = typer.Option(..., "--dir", help="build-model output dir (Table TML)"),
+    profile: str = typer.Option(None, "--profile", help="ThoughtSpot profile"),
+    auth_type: str = typer.Option("auto", "--auth-type",
+                                  help="The connection's authentication type (SERVICE_ACCOUNT, "
+                                       "KEY_PAIR, ...); auto tries each until one answers"),
+) -> None:
+    """Fit Table TML to the warehouse: real column names and types from the connection.
+
+    Asks the ThoughtSpot connection for the columns of every table (its stored credentials;
+    nothing is created) and rewrites each Table TML: columns take the warehouse's name and
+    data type, a measure on a non-numeric column becomes an attribute, and a table name that
+    differs only in case takes the warehouse's spelling. Tables and columns the warehouse
+    lacks are reported in warehouse_fit.json, never dropped. Run after build-model, before
+    lint and import. TS_ORG selects a non-default org."""
+    import yaml
+
+    from ts_cli.client import ThoughtSpotClient, resolve_profile
+    from ts_cli.sisense.fit_warehouse import (fit_table, match_table_case, warehouse_columns,
+                                              warehouse_tables)
+    from ts_cli.tml_common import dump_tml_yaml
+
+    d = Path(tml_dir)
+    files = sorted(d.glob("*.table.tml"))
+    docs = {f: yaml.safe_load(f.read_text(encoding="utf-8")) for f in files}
+    client = ThoughtSpotClient(resolve_profile(profile))
+    groups: dict = {}
+    for f, doc in docs.items():
+        t = doc["table"]
+        groups.setdefault(t["connection"]["name"], []).append(f)
+
+    def search(conn, objs, typ, auth):
+        body = {"connections": [{"identifier": conn, "data_warehouse_objects": objs}],
+                "data_warehouse_object_type": typ}
+        if auth:
+            body["authentication_type"] = auth
+        return client.post("/api/rest/2.0/connection/search", json=body).json()
+
+    report = []
+    for conn, fl in groups.items():
+        objs = [{"database": docs[f]["table"]["db"], "schema": docs[f]["table"]["schema"],
+                 "table": docs[f]["table"]["db_table"]} for f in fl]
+        auth = None if auth_type == "auto" else auth_type
+        if auth is None:                     # find the type the connection answers to
+            for a in _AUTH_TYPES:
+                probe = search(conn, [{"database": objs[0]["database"]}], "SCHEMA", a)
+                if probe and probe[0].get("data_warehouse_objects"):
+                    auth = a
+                    break
+            if auth is None:
+                typer.echo(f"connection '{conn}': no authentication type answered; pass "
+                           "--auth-type", err=True)
+                raise SystemExit(2)
+        cols = warehouse_columns(search(conn, objs, "COLUMN", auth))
+        missing = [f for f in fl if (docs[f]["table"]["db"], docs[f]["table"]["schema"],
+                                     docs[f]["table"]["db_table"]) not in cols]
+        if missing:                          # a table spelled in another case?
+            schemas = sorted({(docs[f]["table"]["db"], docs[f]["table"]["schema"])
+                              for f in missing})
+            names = warehouse_tables(search(
+                conn, [{"database": a, "schema": b} for a, b in schemas], "TABLE", auth))
+            fixed = []
+            for f in missing:
+                t = docs[f]["table"]
+                real = match_table_case(t["db_table"], names.get((t["db"], t["schema"]), []))
+                if real:
+                    t["db_table"] = real
+                    fixed.append({"database": t["db"], "schema": t["schema"], "table": real})
+            if fixed:
+                cols.update(warehouse_columns(search(conn, fixed, "COLUMN", auth)))
+        for f in fl:
+            t = docs[f]["table"]
+            rep = fit_table(docs[f], cols.get((t["db"], t["schema"], t["db_table"])))
+            report.append(rep)
+            f.write_text(dump_tml_yaml(docs[f]), encoding="utf-8")
+            if not rep["found"]:
+                typer.echo(f"NOT IN WAREHOUSE {t['db']}.{t['schema']}.{t['db_table']}")
+            elif rep["missing"]:
+                typer.echo(f"MISSING COLUMNS  {t['db_table']}: {', '.join(rep['missing'])}")
+    (d / "warehouse_fit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    typer.echo(json.dumps({
+        "tables": len(report), "not_in_warehouse": sum(1 for r in report if not r["found"]),
+        "columns_renamed": sum(len(r["renamed"]) for r in report),
+        "columns_retyped": sum(len(r["retyped"]) for r in report),
+        "measures_to_attribute": sum(len(r["to_attribute"]) for r in report),
+        "columns_missing": sum(len(r["missing"]) for r in report)}))

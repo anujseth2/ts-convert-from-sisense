@@ -44,9 +44,11 @@ def _clean(table_id) -> str:
     return s[:-4] if s.lower().endswith(".csv") else s
 
 
-def _dbname(name) -> str:
-    """Display name -> a warehouse-safe physical column name (spaces -> underscores)."""
-    return str(name).replace(" ", "_")
+def _dbname(name, case: str = "as-is") -> str:
+    """Display name -> a warehouse-safe physical column name (spaces -> underscores),
+    optionally upper- or lower-cased to match how the warehouse stores column names."""
+    s = str(name).replace(" ", "_")
+    return s.upper() if case == "upper" else s.lower() if case == "lower" else s
 
 
 # A numeric column whose name looks dimensional is an ATTRIBUTE, not a SUM measure.
@@ -180,13 +182,16 @@ def _cardinality(rel: dict) -> tuple:
 
 def build_table_tml(table: dict, connection_name: str, db: str, schema: str,
                     warnings: list, lower_db_table: bool = False,
-                    aggregated: dict | None = None, roles: list | None = None) -> tuple:
+                    aggregated: dict | None = None, roles: list | None = None,
+                    db_column_case: str = "as-is") -> tuple:
     """Build a Table TML. Returns (tml_dict, dropped_column_display_names).
 
     One Table TML per PHYSICAL table: ``roles`` lists every cube table (role) that reads it,
     their columns are merged, and a column is a measure if any role's widgets aggregate it.
     Logical column names stay the Sisense display names (the model references those);
-    db_table / db_column_name are the warehouse-safe physical names. The connection block
+    db_table / db_column_name are the warehouse-safe physical names: a column an import
+    query renamed keeps its source name, and ``db_column_case`` upper/lower-cases column
+    names for warehouses that store them that way (Snowflake upper). The connection block
     carries name only (never fqn) per the repo invariant.
     """
     roles = roles or [table]
@@ -203,7 +208,7 @@ def build_table_tml(table: dict, connection_name: str, db: str, schema: str,
                 props["aggregation"] = agg
             entry = {
                 "name": c["name"],
-                "db_column_name": _dbname(c["name"]),
+                "db_column_name": _dbname(c.get("db_name") or c["name"], db_column_case),
                 "properties": props,
                 "db_column_properties": {"data_type": _tml_type(c.get("data_type"))},
             }

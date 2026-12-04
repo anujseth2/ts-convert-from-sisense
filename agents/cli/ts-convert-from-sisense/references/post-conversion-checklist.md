@@ -56,7 +56,11 @@ else, confirm the warehouse copy holds what Sisense sees.
 A Sisense cube often filters rows in its own SQL, and the dashboard silently inherits it.
 The real SQL of each cube table is in the admin datamodel export
 (`/api/v2/datamodels/{oid}/schema` -> `datasets[].schema.tables[].configOptions.importQuery`).
-Read it for every table the dashboard uses and carry each rule into the model:
+The converter already reads it: a plain single-table select becomes that table, and every
+other query is flagged NEEDS REVIEW with its SQL in `import_queries/`. Build a warehouse view
+for each flagged table, translating the SQL from the Sisense source's dialect (MySQL
+`GROUP_CONCAT`, `SUBSTRING_INDEX`, `UNIX_TIMESTAMP` and `WITH RECURSIVE` splits all need
+rewriting). Read the SQL of every table the dashboard uses and carry each rule into the model:
 
 - **Row filters** such as `WHERE IsTemplate = false`, `Status != '00'` or
   `Enabled = '01'`. Add them as model filters or as filters on the tiles that need them.
@@ -142,7 +146,12 @@ the tile and in the handover.
 - Before importing a table into an org that may already hold it, search for it by name.
   Importing a table whose database, schema and table match an existing one updates that
   object.
-- On Databricks, build with `--lower-db-table`.
+- On Databricks, build with `--lower-db-table`. On Snowflake, check how column names are
+  stored and build with `--db-column-case upper` when they are upper case.
+- Sisense column types come from its own source, not the warehouse. A Sisense boolean is often
+  a number or text column in the warehouse ("DataType BOOL does not match CDW DataType" on
+  import). `ts sisense fit-warehouse` sets every column to the warehouse's name and type; run
+  it after each build.
 
 ## What stays manual
 

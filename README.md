@@ -21,7 +21,9 @@ that, this version includes:
   measure per member.
 - **Hidden (disabled) widget items are dropped.**
 - **Real table names and table roles.** A table Sisense imported through a query (a
-  generated `tq_...` id) is named by its real table, and a table used in several roles
+  generated `tq_...` id) is read from its SQL: a plain select from one table maps to that
+  table, and other SQL is flagged with the query written out so a view can be built from it.
+  A table used in several roles
   (Recruiter_D as JobOwner and RecruitingManager) becomes one aliased model table per role.
 - **Every copy of a shared column name is kept.** The most-connected table keeps "Name";
   the others become "Company_D Name", "Candidate_D Name" and so on, and each widget reads
@@ -98,7 +100,10 @@ ts tml lint --dir out
 ```
 
 On Databricks, add `--lower-db-table` to both build commands: Databricks stores table names
-in lower case.
+in lower case. On Snowflake, add `--db-column-case upper` to `build-model` when the warehouse
+stores column names in upper case. With a profile, `ts sisense fit-warehouse --dir out
+--profile <name>` goes further: it reads every table's real column names and types from the
+connection and rewrites the Table TML to match, reporting anything the warehouse lacks.
 
 To import into ThoughtSpot (this needs a profile, and the tables must exist in the
 connection):

@@ -41,7 +41,7 @@ uncalled `AGG_MAP` was deleted with BL-447). These rows are the reading to apply
 
 | Construct | Status | Notes |
 |---|---|---|
-| `datasets[].schema.tables[]` → Tables | Mapped | one Table TML per **physical** table; `db_column_name` on every column. A table Sisense imported through a query has a generated `tq_...` id; its `name` is the real table (`tq_h7R9cuNeB` → `Company_D`) |
+| `datasets[].schema.tables[]` → Tables | Mapped | one Table TML per **physical** table; `db_column_name` on every column. A table Sisense imported through a query (generated `tq_...` id) is read from its `importQuery`: a plain single-table select maps to that table (renamed copies become aliases, renamed columns keep their source `db_column_name`); other SQL is NEEDS REVIEW with the SQL in `import_queries/` |
 | One physical table in several roles (`id` Recruiter_D as JobOwner, RecruitingManager, ...) | Mapped | one aliased `model_tables` entry per role (`name:` physical, `alias:` role); joins select the role with `with:` and name physical tables in `on:` (I19) |
 | Sisense column type codes → data types | Mapped | int/bool/string/datetime/double/date/… (`_SISENSE_TYPE_CODES`) |
 | `relations[]` → joins | Mapped | oid-resolved endpoints; each join runs fact (MANY) → dimension (ONE), the fact being the table with more distinct join keys (then fewer shared keys, more measures, more relations, name) — deterministic, so two facts sharing dimensions never trips I17 (BL-398); ON clause references columns by display **name** (matches the model `column_id`) |

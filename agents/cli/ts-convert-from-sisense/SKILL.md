@@ -74,7 +74,8 @@ confidently read rather than guessing).
 ```bash
 ts sisense build-model --input <bundle.json> --connection "<TS connection>" \
   --database <DATABASE> --schema <SCHEMA> --model-name "<Model name>" --out out/ \
-  [--join-type LEFT_OUTER] [--lower-db-table] [--overrides overrides.json]
+  [--join-type LEFT_OUTER] [--lower-db-table] [--db-column-case as-is|upper|lower] \
+  [--overrides overrides.json]
 ```
 Emits Table TMLs + Model TML + `mapping.json`. Every join runs from the fact (MANY) side to
 the dimension (ONE) side — the side carrying more distinct join keys is the fact, then fewer
@@ -83,9 +84,33 @@ cardinality (default MANY_TO_ONE). The same bundle always yields the same join g
 (`sum`→SUM, `avg`→AVERAGE, …); calculated-column formulas translate through the deterministic
 JAQL subset. Window / time-intelligence / population-stats / R are flagged NEEDS REVIEW —
 never faked. `--lower-db-table` lowercases `db_table` for Databricks (folds unquoted names).
+`--db-column-case upper` upper-cases `db_column_name` for warehouses that store column names
+in upper case (Snowflake loads usually do; table names keep their case).
+
+A table Sisense imported through SQL (`configOptions.importQuery` in the bundle's datamodel)
+is read from that SQL. A plain select from one table (`SELECT * FROM dwh.Company_D`, or a
+column list) points the Table TML at that table, so a renamed copy (`JobCompany_D`) becomes an
+alias of `Company_D`, and a renamed column keeps its source name as `db_column_name`. Any
+other SQL (joins, WHERE, GROUP BY, UNION, CTEs, functions) builds a result no warehouse table
+holds: the table is flagged NEEDS REVIEW in `mapping.json` and its SQL is written to
+`out/import_queries/<table>.sql`. Create a warehouse view with that name from the SQL
+(translated from the Sisense source's dialect) before importing.
 Read `mapping.json`.
 
-### Step 2 — Validate & import the model
+### Step 2 — Fit to the warehouse, validate & import the model
+Sisense reports column names and types from its own source, not the warehouse ThoughtSpot
+reads: a Sisense boolean is often a VARCHAR or NUMBER column there, and names may differ in
+case. Fit the Table TML to the real columns first (reads the connection, creates nothing):
+```bash
+ts sisense fit-warehouse --dir out/ --profile <name> [--auth-type KEY_PAIR]
+```
+Each column takes the warehouse's name and data type, a measure on a non-numeric column becomes
+an attribute, and a table name that differs only in case takes the warehouse spelling. Tables
+and columns the warehouse lacks are listed (and in `out/warehouse_fit.json`), never dropped:
+a missing table is usually one flagged for a view in Step 1; a missing column on a real table
+is a gap between Sisense's source and the warehouse to settle with the data owner. `--auth-type`
+is the connection's authentication type; by default each is tried until one answers.
+
 Lint locally first (structural invariants the server accepts silently), then import:
 ```bash
 ts tml lint --dir out/ --pattern '*.tml'
@@ -183,6 +208,7 @@ difference before handing over.
 
 | Version | Date | Summary |
 |---|---|---|
+| 1.3.0 | 2026-12-04 | **Import queries and column case (found by running every production dashboard of a real deployment).** A table imported through SQL was pointed at its cube name, so a renamed copy (`JobCompany_D`, really `Company_D`) pointed at a table that does not exist, and a table built by a join pointed at a table without its columns. The import SQL is now read: a plain single-table select maps to that table, anything else is flagged with its SQL written to `import_queries/`. New `ts sisense fit-warehouse` reads the real column names and types from the connection, so a Sisense boolean stored as VARCHAR in the warehouse no longer fails the import; `--db-column-case` covers the case without a cluster. |
 | 1.2.0 | 2026-12-03 | **Post-conversion work is part of the skill.** New Step 5 checklist and Step 6 validation against Sisense, with a `ts sisense compare` command that runs the same question as JAQL and as a ThoughtSpot search and diffs every value. Dashboard filter presets are kept: chips were written as `generic_filter`, which ThoughtSpot drops on import, so member/exclude/range chips opened unfiltered; they now use the chip's own `oper` + `values`. Relative-date dashboard filters become date chips that include the current period, as Sisense does (ThoughtSpot's `LAST_N_PERIOD` excludes it; verified on a cluster). Widget measures Sisense shows as percentages get a `PERCENTAGE` format. A widget on a different Sisense data model is flagged instead of converted against the wrong tables |
 | 1.1.1 | 2026-12-02 | **Real cube fixes (first customer run).** A table imported through a query was named by its generated `tq_...` id, so import failed; the table's name is now the physical table. One physical table playing several roles merged into one table with ambiguous joins; each role is now an aliased model table. A column name several tables share kept only one copy, so a widget could read another table's column; every copy is kept (`Table Name`, compared case-insensitively) and widget/filter refs point at their own table. Numeric columns were SUM measures by default, so rates were added up; a number is now a measure only when a widget aggregates it. Verified by import and data read-back on a cluster (Databricks: use `--lower-db-table`) |
 | 1.1.0 | 2026-11-26 | **Widget measures reach ThoughtSpot (ts-cli 0.225.0).** A widget's formula measures were reported as unmapped and the tile dropped, so a Sisense indicator never converted; they are now Answer formulas. A measured value `(agg, [Dim])` was copied verbatim as a tuple ThoughtSpot cannot parse and marked Migrated; it is now `group_aggregate` over a conditional aggregate that drops query filters on `[Dim]`. Widget filters reach the search, or fold into the measures when the column also has a Liveboard filter; `metadata.ignore` maps to `group_aggregate` filter sets; indicators are KPI tiles with a y axis; pivots without a Columns panel, or with a member list on it, are flat `TABLE_MODE` grids; hidden panel items are dropped. Verified by import and data read-back on a cluster (open-item #6). New guidance for SQL views that union timestamps (open-item #7) |
