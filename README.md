@@ -5,8 +5,22 @@ the dashboard, its widgets and data model (or reads a saved bundle JSON), and wr
 Model TML, one Answer per widget and a tabbed Liveboard, then lints and imports them into
 ThoughtSpot and compares the numbers with Sisense.
 
+**Version 1.4.0.** New since 1.2.0:
+
+- **1.4.0** The skill connects to Sisense and ThoughtSpot at the start of every run and
+  fetches dashboards straight from Sisense (`ts sisense connect`, `status`, `dashboards`,
+  `fetch`). No hand-captured bundle is needed.
+- **1.3.0** Tables Sisense imported through SQL are read from that SQL, so renamed copies
+  point at the real table and joined tables are flagged with their SQL for a view.
+  `ts sisense fit-warehouse` sets every column to the warehouse's real name and type, and
+  `--db-column-case upper` handles upper-case Snowflake columns.
+
+Release notes for every version are on the
+[releases page](https://github.com/anujseth2/ts-convert-from-sisense/releases), and the full
+changelog is at the end of `agents/cli/ts-convert-from-sisense/SKILL.md`.
+
 The conversion handles JAQL aggregations and the deterministic formula subset. On top of
-that, this version includes:
+that, it includes:
 
 - **Indicators become KPI tiles.** Each one has a y axis, which ThoughtSpot requires.
 - **Measured values like `(count([id]), [Status])` become `group_aggregate` over a
@@ -94,6 +108,18 @@ It prints a command that stores your Sisense API token in the OS keychain; run i
 terminal, then `ts sisense status`. Credentials stay in the OS keychain and are never written
 to a file. The skill checks both connections at the start of every run.
 
+## Updating
+
+If you already have a copy, pull the latest and reinstall, since new versions can add
+commands:
+
+```bash
+git pull
+. .venv/bin/activate && pip install -e ".[dev]"
+```
+
+The skill folders are symlinks, so Claude Code picks up the new skill on its next run.
+
 ## Run
 
 Fetch a dashboard from Sisense:
@@ -110,16 +136,20 @@ mkdir -p out
 ts sisense parse -i examples/retail_orders.bundle.json -o out/inventory.json
 ts sisense build-model -i examples/retail_orders.bundle.json \
     -c "My Connection" --database DEMO --schema PUBLIC -o out
+ts sisense fit-warehouse --dir out --profile <name>
 ts sisense build-liveboard -i examples/retail_orders.bundle.json \
     --model-name "Retail Orders" -o out
 ts tml lint --dir out
 ```
 
+`fit-warehouse` reads every table's real column names and types from the ThoughtSpot
+connection and rewrites the Table TML to match. Tables and columns the warehouse lacks are
+listed in `out/warehouse_fit.json`, never dropped. A table `build-model` flagged as needing a
+view has its SQL in `out/import_queries/`; create that view in the warehouse before importing.
+
 On Databricks, add `--lower-db-table` to both build commands: Databricks stores table names
-in lower case. On Snowflake, add `--db-column-case upper` to `build-model` when the warehouse
-stores column names in upper case. With a profile, `ts sisense fit-warehouse --dir out
---profile <name>` goes further: it reads every table's real column names and types from the
-connection and rewrites the Table TML to match, reporting anything the warehouse lacks.
+in lower case. Without a ThoughtSpot profile, `--db-column-case upper` on `build-model`
+covers warehouses that store column names in upper case (Snowflake usually does).
 
 To import into ThoughtSpot (this needs a profile, and the tables must exist in the
 connection):
