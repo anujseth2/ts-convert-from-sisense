@@ -16,7 +16,7 @@ def profiles(tmp_path, monkeypatch):
 
 
 def test_dashboard_oid_from_id_or_url():
-    oid = "6528b6319664710033b944c0"
+    oid = "0123456789abcdef01234567"
     assert sc.dashboard_oid(oid) == oid
     assert sc.dashboard_oid(f"https://acme.sisense.com/app/main/dashboards/{oid}?x=1") == oid
     with pytest.raises(SystemExit):
@@ -52,7 +52,7 @@ def test_resolve_without_profile_uses_env_or_explains(profiles, monkeypatch):
 def test_bundle_assembles_dashboard_widgets_and_model(profiles, monkeypatch):
     monkeypatch.setenv("SISENSE_URL", "https://x.sisense.com")
     monkeypatch.setenv("SISENSE_TOKEN", "abc")
-    oid = "6528b6319664710033b944c0"
+    oid = "0123456789abcdef01234567"
     answers = {
         f"/api/v1/dashboards/{oid}": {"oid": oid, "datasource": {"title": "Jobs"}},
         f"/api/v1/dashboards/{oid}/widgets": [{"oid": "w1"}],
