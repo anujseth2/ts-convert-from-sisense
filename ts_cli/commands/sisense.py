@@ -261,6 +261,158 @@ def compare_cmd(
     raise SystemExit(0 if all_ok else 1)
 
 
+@app.command("eval")
+def eval_cmd(
+    config: str = typer.Option(..., "--config", "-c",
+                               help="eval.json (see references/dashboard-eval.md)"),
+    profile: str = typer.Option(None, "--profile", help="ThoughtSpot profile"),
+    sisense_profile: str = typer.Option(None, "--sisense-profile", help="Sisense profile"),
+    out: str = typer.Option(None, "--out", "-o",
+                            help="Report path without extension (writes .json and .html)"),
+    only: str = typer.Option(None, "--only", help="Run just this pair (its name)"),
+) -> None:
+    """On demand: check whole Liveboards against their live Sisense dashboards.
+
+    For each pair in the config: what changed since the last run, whether the Liveboard
+    chips match the Sisense dashboard filters, and every tile against its widget, with
+    listed known differences allowed within their limits. Exits 1 when anything fails."""
+    import datetime as dt
+
+    from ts_cli.client import ThoughtSpotClient, resolve_profile
+    from ts_cli.sisense import evaluate as ev
+    from ts_cli.sisense.client import SisenseClient, dashboard_oid
+
+    cfg_path = Path(config)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    state_path = Path(cfg.get("state_file") or cfg_path.with_suffix(".state.json"))
+    if not state_path.is_absolute():
+        state_path = cfg_path.parent / state_path
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    sis = SisenseClient(sisense_profile)
+    ts = ThoughtSpotClient(resolve_profile(profile))
+    s_count = int(cfg.get("sisense_count", 100000))
+    s_cap = int(cfg.get("sisense_row_cap", 5000))
+    t_cap = int(cfg.get("thoughtspot_record_size", 100000))
+    f_tol = float(cfg.get("float_tolerance", 1e-4))
+
+    def tml(guid, associated=False):
+        r = ts.post("/api/rest/2.0/metadata/tml/export", json={
+            "metadata": [{"identifier": guid}], "export_fqn": True, "edoc_format": "JSON",
+            "export_associated": associated}).json()
+        return [json.loads(x["edoc"]) for x in r if x.get("edoc")]
+
+    def lb_data(guid, viz=None):
+        body = {"metadata_identifier": guid, "record_size": t_cap}
+        if viz:
+            body["visualization_identifiers"] = viz
+        return ts.post("/api/rest/2.0/metadata/liveboard/data", json=body).json().get("contents") or []
+
+    report = {"run_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "pairs": []}
+    for pair in cfg["pairs"]:
+        if only and pair["name"] != only:
+            continue
+        oid = dashboard_oid(pair["sisense_dashboard"])
+        dash = sis.get(f"/api/v1/dashboards/{oid}")
+        widgets = [w for w in sis.get(f"/api/v1/dashboards/{oid}/widgets")
+                   if w.get("type") not in ev.SKIP_WIDGET_TYPES]
+        lb = tml(pair["liveboard"])[0]
+        chips = (lb.get("liveboard") or {}).get("filters") or []
+        model_guid = pair.get("model")
+        if not model_guid:
+            for v in (lb.get("liveboard") or {}).get("visualizations") or []:
+                fq = [t.get("fqn") for t in ((v.get("answer") or {}).get("tables") or []) if t.get("fqn")]
+                if fq:
+                    model_guid = fq[0]
+                    break
+        docs = tml(model_guid, associated=True) if model_guid else []
+        model = next((d for d in docs if "model" in d or "worksheet" in d), {})
+        colmap = ev.column_map(model, [d for d in docs if "table" in d])
+        sfilters = ev.dashboard_filters(dash)
+        now = {"dashboard_updated": dash.get("lastUpdated"), "widgets": ev.widget_fingerprint(widgets),
+               "dashboard_filters": ev.fingerprint([[f["dim"], ev._fmt(f["restriction"])] for f in sfilters]),
+               "liveboard": ev.fingerprint(lb)}
+        chg = ev.changes(state.get(pair["name"]), now)
+        fres = ev.filter_check(sfilters, chips, colmap, pair)
+        chip_by = {(c.get("column") or [None])[0]: c for c in chips}
+        override = {}
+        for e in pair.get("filter_exceptions") or []:
+            if e.get("align") and e.get("chip") in chip_by:
+                hit = next((f for f in fres if f["chip"] == e["chip"]), None)
+                dim = e.get("dim") or (hit or {}).get("sisense")
+                o = ev.align_override(chip_by[e["chip"]])
+                if dim and o:
+                    override[dim] = o
+        drop = set(pair.get("ignore_sisense_filters") or [])
+        known = {k["tile"]: k for k in pair.get("known_differences") or []}
+        data = {c["visualization_name"]: c for c in lb_data(pair["liveboard"])}
+
+        def run_tile(w, c, fresh=True):                  # always past Sisense's result cache
+            md, cols = ev.widget_query(w, sfilters, drop, override)
+            busted = False
+            if fresh:
+                n = len(md)
+                md = ev.cache_bust(md, dt.datetime.now().strftime("%H%M%S%f"))
+                busted = len(md) != n
+            ds = (w.get("datasource") or dash.get("datasource") or {}).get("title")
+            def ask():
+                try:
+                    return sis.jaql(ds, md, s_count)
+                except Exception as exc:                  # noqa: BLE001 — network errors
+                    return {"error": True, "details": str(exc)}
+            resp = ask()
+            if isinstance(resp, dict) and resp.get("error") and "imeout" in str(resp.get("details")):
+                resp = ask()                              # Sisense's 60 s query limit: one retry
+            if isinstance(resp, dict) and resp.get("error"):
+                raise RuntimeError(str(resp.get("details") or resp.get("error"))[:300])
+            rows = ev.jaql_rows(resp)
+            if busted:
+                rows = ev.strip_cache_bust(rows)
+            return ev.compare_tile(rows, c.get("data_rows") or [],
+                                   weekly=any(x.get("level") == "weeks" for x in cols),
+                                   sis_cap=s_cap if s_cap < s_count else s_count, ts_cap=t_cap,
+                                   float_tolerance=f_tol)
+        tiles = []
+        for name, cands in ev.match_tiles(list(data), widgets, pair.get("tile_map") or {}):
+            if not cands:
+                tiles.append({"tile": name, "status": "INFO", "reason": "no Sisense widget with this title; map it in tile_map"})
+                continue
+            try:
+                w, res = ev.best_candidate([(cw, run_tile(cw, data[name])) for cw in cands],
+                                            ev.tile_grain(data[name].get("column_names"),
+                                                          data[name].get("data_rows")))
+                st = ev.known_status(res, known.get(name))
+                if st in ev.FAILING:                     # live data moves: one fresh look
+                    fresh = {c["visualization_name"]: c for c in lb_data(pair["liveboard"], [data[name].get("visualization_id")])}
+                    if name in fresh:
+                        res = run_tile(w, fresh[name], fresh=True)
+                        st = ev.known_status(res, known.get(name))
+            except Exception as exc:                      # noqa: BLE001 — reported per tile
+                tiles.append({"tile": name, "widget": cands[0].get("title"), "status": ev.error_status(known.get(name)),
+                              "reason": ((known.get(name) or {}).get("reason") or "") + (" | " if known.get(name) else "") + str(exc)[:300]})
+                continue
+            tiles.append({"tile": name, "widget": w.get("title"), "status": st, "result": res,
+                          "reason": (known.get(name) or {}).get("reason")})
+        used = {t.get("widget") for t in tiles}
+        unused = [w.get("title") for w in widgets if w.get("title") not in used]
+        ok = (not any(t["status"] in ev.FAILING for t in tiles)
+              and not any(f["status"] in ("MISMATCH", "UNMAPPED") for f in fres))
+        report["pairs"].append({"name": pair["name"], "dashboard_title": dash.get("title"),
+                                "liveboard": pair["liveboard"], "ok": ok, "changes": chg,
+                                "filters": fres, "tiles": tiles, "widgets_not_on_liveboard": unused})
+        state[pair["name"]] = now
+        c = {}
+        for t in tiles:
+            c[t["status"]] = c.get(t["status"], 0) + 1
+        typer.echo(f"{'OK  ' if ok else 'FAIL'} {pair['name']}: tiles {c}, filter issues "
+                   f"{sum(f['status'] in ('MISMATCH', 'UNMAPPED') for f in fres)}, changes: {'; '.join(chg)}")
+    state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    base = Path(out) if out else cfg_path.with_name(cfg_path.stem + "_report")
+    base.with_suffix(".json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    base.with_suffix(".html").write_text(ev.render_html(report), encoding="utf-8")
+    typer.echo(f"report: {base.with_suffix('.html')}")
+    raise SystemExit(0 if all(p["ok"] for p in report["pairs"]) else 1)
+
+
 _AUTH_TYPES = ("SERVICE_ACCOUNT", "KEY_PAIR", "OAUTH_WITH_SERVICE_PRINCIPAL",
                "PERSONAL_ACCESS_TOKEN", "IAM", "OAUTH_CLIENT_CREDENTIALS")
 

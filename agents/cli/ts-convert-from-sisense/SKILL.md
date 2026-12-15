@@ -43,6 +43,7 @@ Ask one question at a time for **dependent** decisions (where the next depends o
 | [references/open-items.md](references/open-items.md) | Known quirks / unverified items |
 | [references/post-conversion-checklist.md](references/post-conversion-checklist.md) | **Step 5.** The work after conversion: source completeness, duplicates, cube business rules, formulas, dates, filters, Sisense artifacts, deploy; what stays manual |
 | [references/validate-against-sisense.md](references/validate-against-sisense.md) | **Step 6.** Compare the numbers with Sisense through JAQL (`ts sisense compare`) |
+| [references/dashboard-eval.md](references/dashboard-eval.md) | **Optional, on demand.** Check whole Liveboards against their live Sisense dashboards (`ts sisense eval`): changes, filter chips, every tile, known differences |
 
 ## Prerequisites
 
@@ -226,12 +227,22 @@ checks file (headline total, each measure by its main dimension, a month over ti
 slice, every self-filtered measure) and run `ts sisense compare`. Explain or fix every
 difference before handing over.
 
+### Tell the user about the dashboard eval (optional, on demand)
+Once a Liveboard is imported, tell the user, in one or two sentences, that an optional eval
+exists and that it only runs when they ask for it: `ts sisense eval` checks whole Liveboards
+against their live Sisense dashboards, reports what changed in Sisense since the last run,
+whether every Sisense dashboard filter has a matching chip, and every tile against its
+widget, with known differences allowed once their cause is shown. Offer to write the config
+([references/dashboard-eval.md](references/dashboard-eval.md)) and run it. Do not run it
+without the user's go-ahead, and do not run it as part of the conversion.
+
 ---
 
 ## Changelog
 
 | Version | Date | Summary |
 |---|---|---|
+| 1.5.0 | 2026-12-06 | **Optional dashboard eval.** New `ts sisense eval` checks whole Liveboards against their live Sisense dashboards, on demand only: changes since the last run (dashboard edits, widgets, filters, Liveboard TML), whether every restricting Sisense dashboard filter has a matching Liveboard chip and the reverse (columns found through the Model and Table TML), and every tile against its widget's own query, with listed known differences allowed within a direction and size. Handles column order, epoch vs ISO dates, label padding, `N\A`, Sisense week labels, row caps and tab sets. Writes a JSON and an HTML report and exits 1 on failure. The skill now tells the user the eval exists after import and runs it only when asked. Run against 11 production dashboards of a real deployment: it reproduced the earlier hand comparisons, caught Sisense dashboards edited after conversion (a new dashboard filter on three of them), and failed as expected when a known difference was removed. |
 | 1.4.0 | 2026-12-04 | **Connects to Sisense and ThoughtSpot.** The skill starts by checking both connections and walking the user through any that is missing (credentials go to the OS keychain, never the chat). New `ts sisense connect`, `status`, `dashboards` and `fetch` pull the dashboard, widgets and data model straight from Sisense, so no hand-captured bundle is needed; `compare` reads the Sisense profile. Verified against a production Sisense server. |
 | 1.3.0 | 2026-12-04 | **Import queries and column case (found by running every production dashboard of a real deployment).** A table imported through SQL was pointed at its cube name, so a renamed copy (`JobCompany_D`, really `Company_D`) pointed at a table that does not exist, and a table built by a join pointed at a table without its columns. The import SQL is now read: a plain single-table select maps to that table, anything else is flagged with its SQL written to `import_queries/`. New `ts sisense fit-warehouse` reads the real column names and types from the connection, so a Sisense boolean stored as VARCHAR in the warehouse no longer fails the import; `--db-column-case` covers the case without a cluster. |
 | 1.2.0 | 2026-12-03 | **Post-conversion work is part of the skill.** New Step 5 checklist and Step 6 validation against Sisense, with a `ts sisense compare` command that runs the same question as JAQL and as a ThoughtSpot search and diffs every value. Dashboard filter presets are kept: chips were written as `generic_filter`, which ThoughtSpot drops on import, so member/exclude/range chips opened unfiltered; they now use the chip's own `oper` + `values`. Relative-date dashboard filters become date chips that include the current period, as Sisense does (ThoughtSpot's `LAST_N_PERIOD` excludes it; verified on a cluster). Widget measures Sisense shows as percentages get a `PERCENTAGE` format. A widget on a different Sisense data model is flagged instead of converted against the wrong tables |

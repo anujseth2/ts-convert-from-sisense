@@ -5,8 +5,11 @@ the dashboard, its widgets and data model (or reads a saved bundle JSON), and wr
 Model TML, one Answer per widget and a tabbed Liveboard, then lints and imports them into
 ThoughtSpot and compares the numbers with Sisense.
 
-**Version 1.4.0.** New since 1.2.0:
+**Version 1.5.0.** New since 1.2.0:
 
+- **1.5.0** Optional, on-demand dashboard eval: `ts sisense eval` checks whole Liveboards
+  against their live Sisense dashboards (changes since the last run, filter chips, every
+  tile, known differences) and writes an HTML report. It runs only when you start it.
 - **1.4.0** The skill connects to Sisense and ThoughtSpot at the start of every run and
   fetches dashboards straight from Sisense (`ts sisense connect`, `status`, `dashboards`,
   `fetch`). No hand-captured bundle is needed.
@@ -163,6 +166,13 @@ Then check the numbers against Sisense (see `references/validate-against-sisense
 
 ```bash
 ts sisense compare --checks checks.json --profile <name>
+```
+
+Optionally, check whole Liveboards against their live Sisense dashboards whenever you want
+to (see `references/dashboard-eval.md`). It never runs on its own:
+
+```bash
+ts sisense eval --config eval.json --profile <name>
 ```
 
 `agents/cli/ts-convert-from-sisense/SKILL.md` has the full procedure: review gates,
