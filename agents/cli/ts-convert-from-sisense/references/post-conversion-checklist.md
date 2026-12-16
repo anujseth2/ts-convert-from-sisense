@@ -82,8 +82,10 @@ rewriting). Read the SQL of every table the dashboard uses and carry each rule i
   `group_aggregate ( agg_if ( cond , [x] ) , query_groups ( ) , query_filters ( ) - { [Dim] } )`
   because the value's own filter replaces any filter on that column. The converter does
   this; check the numbers with a filter on `[Dim]` applied.
-- **Tiles that ignore dashboard filters** use `query_filters ( ) - { [col] }` (or `{ }`
-  for all). The converter does this from `metadata.ignore`.
+- **Tiles that ignore dashboard filters, or have their own filter on a filtered column,**
+  are excluded from those Liveboard filters (`excluded_visualizations` on the filter). The
+  converter does this from `metadata.ignore` and the widget filters. Check that a grouped
+  tile shows only its own groups.
 - **Model formulas** reference columns as `[Table::Column]`, never by Model display name.
   Answer formulas use display names.
 - **Integer division.** `count / count` returns an integer (often 0). Write

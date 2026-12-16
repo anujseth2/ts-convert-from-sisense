@@ -166,14 +166,23 @@ def _apply_downgrade(coverage: str, notes: list, level: str, note: str = "") -> 
     return coverage
 
 
+def _grouping(scope):
+    """Only the widget's grouping, for a nested translation: a measured value inside a
+    nested formula is grouped like one at the top level, and the widget's own conditions
+    are applied once, by the outermost translation."""
+    from ts_cli.sisense.scope import Scope
+    return Scope(groups=scope.groups) if scope is not None else None
+
+
 def _resolve_placeholder(raw_key: str, frag, source: str, out: str,
-                         coverage: str, notes: list) -> tuple:
+                         coverage: str, notes: list, scope=None) -> tuple:
     """Resolve one `[key]` context placeholder within ``out``.
 
     Returns (out, coverage, terminal) where ``terminal`` is either None (continue) or a
     finished ``(None, status, note)`` result that aborts the whole translation. A `{dim, agg}`
     fragment becomes a bare column ref when the expression already wraps it in an aggregation,
-    or ``agg([Column])`` when it appears bare; a nested ``formula`` fragment recurses.
+    or ``agg([Column])`` when it appears bare; a nested ``formula`` fragment recurses with the
+    widget's grouping (``_grouping``).
     """
     key = _normalize_key(raw_key)
     token = "[" + key + "]"
@@ -181,7 +190,8 @@ def _resolve_placeholder(raw_key: str, frag, source: str, out: str,
 
     if frag.get("formula"):  # nested calc -> recurse
         sub_expr, sub_status, sub_note = translate_jaql(str(frag["formula"]),
-                                                        frag.get("context") or {})
+                                                        frag.get("context") or {},
+                                                        _grouping(scope))
         if sub_status == "NEEDS REVIEW" or sub_expr is None:
             return out, coverage, (None, "NEEDS REVIEW",
                                    sub_note or f"unsupported nested formula for '{key}'")
@@ -361,7 +371,7 @@ def _measured_value(inner: str, keys: list, context: dict, scope) -> tuple:
     same column (verified on a live cube). See ``scope.py``."""
     from ts_cli.sisense.scope import Scope, filter_condition, scope_expression
     scope = scope or Scope()
-    sub, status, note = translate_jaql(inner, context)
+    sub, status, note = translate_jaql(inner, context, _grouping(scope))
     if sub is None:
         return None, status, note
     conds, cols = [], []
@@ -453,7 +463,7 @@ def translate_jaql(expr, context: dict | None = None, scope=None) -> tuple:
     #    when bare; a nested `formula` fragment recurses (returns fully-translated text).
     for raw_key, frag in context.items():
         out, coverage, terminal = _resolve_placeholder(raw_key, frag, source, out,
-                                                        coverage, notes)
+                                                        coverage, notes, scope)
         if terminal is not None:
             return terminal
 

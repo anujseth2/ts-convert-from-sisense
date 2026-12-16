@@ -113,8 +113,8 @@ and reported Migrated; ThoughtSpot cannot parse it.
 | Sisense | ThoughtSpot |
 |---|---|
 | Widget filter on a column with **no** Liveboard filter | search tokens: `[c] = 'a' 'b'`, `[c] != 'a'`, `[n] >= 5` |
-| Widget filter on a column that **also** has a dashboard filter | folded into every measure as a condition (`unique_count_if ( [c] = 'a' , [id] )`), because a Liveboard filter on a column replaces the tile's own filter there; Sisense applies both |
-| `metadata.ignore.ids` / `.dimensions` (dashboard filters the widget does not take) | each aggregate → `group_aggregate ( agg , G , query_filters ( ) - { [col] … } )` |
+| Widget filter on a column that **also** has a dashboard filter | kept in the tile's search; the tile is listed in that Liveboard filter's `excluded_visualizations`, because in Sisense the widget's own filter wins on its column. A condition inside the measure would not restrict the rows (a grouped tile would list the other groups at 0) |
+| `metadata.ignore.ids` / `.dimensions` (dashboard filters the widget does not take) | the tile is excluded from those Liveboard filters (`excluded_visualizations`); `ignore.all` excludes it from every one |
 | `metadata.ignore.all` | each aggregate → `group_aggregate ( agg , G , { } )` |
 
 `G` is `{ }` for a single-value widget (indicator) and `query_groups ( )` otherwise. Inside a

@@ -174,12 +174,13 @@ Answer formulas"):
 - a **measured value** `(count([id]), [Status])` → `group_aggregate ( unique_count_if (
   [Status] = 'HIRED' , [id] ) , … , query_filters ( ) - { [Status] } )`: its own filter
   replaces any filter on that column, as in Sisense;
-- a **widget filter** goes into the search, except on a column that also has a dashboard
-  filter: a Liveboard filter on a column replaces the tile's filter, so there it is folded into
-  each measure as a condition;
-- **`metadata.ignore`** (dashboard filters the widget does not take) → `group_aggregate ( agg ,
-  { } , query_filters ( ) - { [col] } )`, and `ignore.all` → `group_aggregate ( agg , { } , { } )`
-  (`query_groups ( )` instead of `{ }` on a grouped chart);
+- a **widget filter** always goes into the tile's search. When its column also has a dashboard
+  filter, the tile is listed in that Liveboard filter's `excluded_visualizations`, because in
+  Sisense the widget's own filter wins on its column;
+- **`metadata.ignore`** (dashboard filters the widget does not take) excludes the tile from those
+  Liveboard filters, and `ignore.all` from every one (`excluded_visualizations`). Folding a
+  filter into the measure instead would not restrict the rows: a grouped tile would list the
+  other groups at 0;
 - a **pivot** with no Columns panel, or whose Columns dimension has a member list, is emitted as
   a flat GRID_TABLE (one conditional measure per member): PIVOT_TABLE refuses a large unfiltered
   result. A pivot whose column values are unknown is kept and noted — flatten it by hand if its

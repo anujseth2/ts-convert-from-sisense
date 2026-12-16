@@ -8,12 +8,13 @@ Pure functions, no I/O. ``answers._widget_answer`` calls ``widget_plan`` once pe
   tile was dropped, so a Sisense indicator (whose value is almost always a formula) never
   reached ThoughtSpot.
 * The widget's own filters (its Filters panel, or a filter on a plotted item) go into the
-  search query, unless the column also carries a Liveboard filter: a Liveboard filter on a
-  column replaces the tile's own filter on that column, so there the tile filter is folded
-  into each measure as a condition instead (``scope.py``).
-* ``metadata.ignore`` (dashboard filters the widget does not take) wraps each aggregate in
-  ``group_aggregate``; a single-value widget groups by ``{ }``, any other by
-  ``query_groups ( )``.
+  search query. In Sisense the widget's filter wins on its own column and the dashboard
+  filter on that column is dropped for that widget (verified on a production Sisense
+  instance, 2026-12-05); ``metadata.ignore`` drops the named dashboard filters, ``all``
+  every one. In ThoughtSpot a Liveboard filter would replace or narrow the tile's, so the
+  tile is excluded from those Liveboard filters (``excluded_visualizations``, attached in
+  ``answers``). A measured value still uses ``group_aggregate`` (``scope.py``); a single-value
+  widget groups it by ``{ }``, any other by ``query_groups ( )``.
 * A pivot is flattened to a GRID_TABLE when it has no Columns panel (it is a flat table
   already) or when its Columns dimension carries a member list (one conditional measure per
   member and value). PIVOT_TABLE refuses a large unfiltered result ("too many results"), so
@@ -69,50 +70,77 @@ def resolve_refs(expr: str, norm: dict, keep=frozenset()) -> tuple:
 
 
 # --------------------------------------------------------------------------- #
-# Scope: widget filters + ignored dashboard filters
+# Scope: widget filters + the Liveboard filters a tile is excluded from
 # --------------------------------------------------------------------------- #
 def _ignored_cols(widget: dict, dash_filters: list, norm: dict) -> tuple:
+    """-> (ignore.all, Model columns of the dashboard filters the widget ignores)."""
     ig = widget.get("ignore") or {}
     ids = set(ig.get("ids") or [])
     dims = [df.get("dim") for df in dash_filters if df.get("instanceid") in ids]
     dims += [d for d in ig.get("dimensions") or [] if isinstance(d, str)]
-    cols = sorted({"[" + c + "]" for c in (_resolve(_leaf(d), norm) for d in dims) if c})
-    return bool(ig.get("all")), cols
+    return bool(ig.get("all")), {c for c in (_resolve(_leaf(d), norm) for d in dims) if c}
 
 
-def _tile_filter(sf: dict, col: str, lb_cols: set, scope: Scope, search: list, notes: list):
-    """Route one widget filter to a search token or (shadowed by a Liveboard filter) a
-    measure condition. Returns False when it has no faithful form."""
+def _tile_filter(sf: dict, col: str, single: bool, scope: Scope, search: list,
+                 notes: list) -> bool:
+    """One widget filter -> a search token. Returns False when it has no faithful form.
+
+    A value holding a quote has no search form (search tokens have no escape). On a
+    single-value widget it becomes a condition inside the measures instead; on a grouped
+    one that would not restrict the rows (the other groups would show 0), so it is flagged."""
     ref = "[" + col + "]"
     raw, dtype = sf.get("raw") or {}, sf.get("datatype") or ""
-    if col not in lb_cols:
-        toks, err = search_filter_tokens(ref, raw)
-        if toks is not None:
-            if toks:
-                search.append(toks)
-            return True
-        if dtype.lower() == "datetime":
-            notes.append(f"widget filter not applied: {err}")
-            return False
+    toks, err = search_filter_tokens(ref, raw)
+    if toks is not None:
+        if toks:
+            search.append(toks)
+        return True
+    if dtype.lower() == "datetime" or not single:
+        notes.append(f"widget filter not applied: {err}")
+        return False
     cond, err = filter_condition(ref, raw, dtype)
     if err:
         notes.append(f"widget filter not applied: {err}")
         return False
     if cond:
         scope.conds[ref] = and_conds([scope.conds.get(ref), cond])
-        if col in lb_cols:
-            notes.append(f"filter on {ref} folded into the measures: the Liveboard filter "
-                         "on that column would replace it")
+        notes.append(f"filter on {ref} applied inside the measures: a value holds a quote, "
+                     "which a search filter cannot carry")
     return True
 
 
+def _exclusion_notes(own: set, ignored: set, ignore_all: bool) -> list:
+    """Why the tile is excluded from each Liveboard filter it is excluded from."""
+    if ignore_all:
+        return ["widget ignores every dashboard filter: the tile is excluded from every "
+                "Liveboard filter"]
+    notes = []
+    if own:
+        notes.append("widget filter on " + ", ".join(f"[{c}]" for c in sorted(own))
+                     + " kept on the tile, which is excluded from the Liveboard filter on "
+                     "that column: in Sisense the widget's own filter wins")
+    if ignored - own:
+        notes.append("widget ignores the dashboard filter on "
+                     + ", ".join(f"[{c}]" for c in sorted(ignored - own))
+                     + ": the tile is excluded from that Liveboard filter")
+    return notes
+
+
 def build_scope(widget: dict, dash_filters: list, norm: dict, lb_cols: set) -> tuple:
-    """-> (Scope, search tokens, notes, ok). ``ok`` False = a filter was not applied."""
+    """-> (Scope, search tokens, notes, ok, excluded). ``ok`` False = a filter was not
+    applied; ``excluded`` = the Liveboard filter columns the tile must be excluded from.
+
+    Every widget filter stays in the tile's search. In Sisense a widget's own filter wins
+    over a dashboard filter on the same column (verified on a production Sisense instance,
+    2026-12-05), and ``metadata.ignore`` drops the named dashboard filters (``all``: every
+    one). In ThoughtSpot a Liveboard filter would replace or add to the tile's, so the tile
+    is excluded from each of those Liveboard filters (``excluded_visualizations``). A
+    condition inside the measure would not restrict the rows: a grouped tile would show
+    the other groups at 0."""
     single = (widget.get("wtype") or "").lower() in _SINGLE_VALUE
-    ignore_all, ignore_cols = _ignored_cols(widget, dash_filters, norm)
-    scope = Scope(groups=GROUPS_SINGLE if single else GROUPS_QUERY,
-                  ignore_cols=ignore_cols, ignore_all=ignore_all)
-    search, notes, ok = [], [], True
+    scope = Scope(groups=GROUPS_SINGLE if single else GROUPS_QUERY)
+    ignore_all, ignored = _ignored_cols(widget, dash_filters, norm)
+    search, notes, ok, own = [], [], True, set()
     for sf in widget.get("filters") or []:
         if sf.get("kind") in ("top_n", "all"):
             continue
@@ -121,14 +149,11 @@ def build_scope(widget: dict, dash_filters: list, norm: dict, lb_cols: set) -> t
             notes.append(f"widget filter on {sf.get('dim')} not applied: column not in Model")
             ok = False
             continue
-        ok = _tile_filter(sf, col, lb_cols, scope, search, notes) and ok
-    if ignore_all:
-        notes.append("widget ignores every dashboard filter: measures use group_aggregate "
-                     "with no query filters")
-    elif ignore_cols:
-        notes.append("widget ignores the dashboard filter on " + ", ".join(ignore_cols)
-                     + ": measures drop it via group_aggregate")
-    return scope, search, notes, ok
+        ok = _tile_filter(sf, col, single, scope, search, notes) and ok
+        own.add(col)
+    excluded = set(lb_cols) if ignore_all else (own | ignored) & set(lb_cols)
+    notes += _exclusion_notes(own & excluded, ignored & excluded, ignore_all and bool(excluded))
+    return scope, search, notes, ok, sorted(excluded)
 
 
 # --------------------------------------------------------------------------- #

@@ -5,8 +5,13 @@ the dashboard, its widgets and data model (or reads a saved bundle JSON), and wr
 Model TML, one Answer per widget and a tabbed Liveboard, then lints and imports them into
 ThoughtSpot and compares the numbers with Sisense.
 
-**Version 1.5.0.** New since 1.2.0:
+**Version 1.5.1.** New since 1.2.0:
 
+- **1.5.1** Fix: a widget filter on a column that also has a dashboard filter now stays in
+  the tile's search, and the tile is excluded from that Liveboard filter. Before, the filter
+  went inside the measure, so a grouped tile listed the other groups at 0. Widgets that
+  ignore dashboard filters are excluded from them the same way. Re-run `build-liveboard`
+  on converted dashboards to pick this up.
 - **1.5.0** Optional, on-demand dashboard eval: `ts sisense eval` checks whole Liveboards
   against their live Sisense dashboards (changes since the last run, filter chips, every
   tile, known differences) and writes an HTML report. It runs only when you start it.
@@ -29,11 +34,11 @@ that, it includes:
 - **Measured values like `(count([id]), [Status])` become `group_aggregate` over a
   conditional aggregate.** The value's own filter replaces any filter on that column, the
   same way it works in Sisense.
-- **Widget filters go into the Answer search,** except on a column that also has a
-  dashboard filter. There, the filter is folded into each measure as a condition, because a
-  Liveboard filter would otherwise replace it.
-- **`metadata.ignore` is honored.** Ignoring specific dashboard filters becomes
-  `query_filters ( ) - { [col] }`, and `ignore.all` becomes `{ }`.
+- **Widget filters go into the Answer search.** When the column also has a dashboard filter,
+  the tile is excluded from that Liveboard filter (`excluded_visualizations`), because in
+  Sisense the widget's own filter wins.
+- **`metadata.ignore` is honored.** The tile is excluded from the Liveboard filters it
+  ignores, or from every one for `ignore.all`.
 - **Pivots with no Columns panel become flat tables,** and so do pivots with a member list
   on the Columns dimension. These are GRID_TABLE tiles in `TABLE_MODE`, with one conditional
   measure per member.

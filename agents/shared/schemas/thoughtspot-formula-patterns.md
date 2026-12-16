@@ -682,14 +682,13 @@ over Databricks; every number reconciled with direct SQL):**
 
 A subtraction set may name several columns (`query_filters ( ) - { [a] , [b] }`), and the
 first argument may be a conditional aggregate (`sum_if`, `unique_count_if`). This is how the
-Sisense converter carries a widget's ignored dashboard filters and a measured value's own
-filter (`agents/shared/mappings/sisense/sisense-formula-translation.md`).
+Sisense converter carries a measured value's own filter (`agents/shared/mappings/sisense/sisense-formula-translation.md`).
 
 **A Liveboard filter on a column replaces a tile's own filter on that column** (the tile's
-`[Status] = 'A'` search filter is overridden, not intersected). To keep both, fold the tile
-filter into the measure (`unique_count_if ( [Status] = 'A' , [id] )`): under a Liveboard
-filter `[Status] = 'B'` that returns 0, the intersection, where the search filter would show
-the B count.
+`[Status] = 'A'` search filter is overridden, not intersected). To keep the tile's filter,
+list the tile in the Liveboard filter's `excluded_visualizations`. Do not fold the filter into
+the measure (`unique_count_if ( [Status] = 'A' , [id] )`) on a grouped tile: a measure
+condition does not restrict the rows, so the other groups are still listed, at 0.
 
 ### `group_*` Shorthand Functions
 

@@ -106,10 +106,19 @@ def _bundle(widgets):
         "widgets": widgets}
 
 
+def _result(widgets, dash=None):
+    inv = parse_inventory(_bundle(widgets) if dash is None else dict(_bundle(widgets),
+                                                                       dashboard=dash))
+    return build_liveboard_result(inv, "Orders Model", None, COLS, MEAS, {})
+
+
 def _answers(widgets):
-    inv = parse_inventory(_bundle(widgets))
-    res = build_liveboard_result(inv, "Orders Model", None, COLS, MEAS, {})
+    res = _result(widgets)
     return {a["answer"]["name"]: a["answer"] for a in res["answers"]}, res["visual_rows"]
+
+
+def _excluded(res):
+    return {c["column"][0]: c.get("excluded_visualizations", []) for c in res["filters"]}
 
 
 def test_indicator_formula_is_a_kpi_with_y_axis():
@@ -122,28 +131,81 @@ def test_indicator_formula_is_a_kpi_with_y_axis():
     assert rows[0]["status"] == "Migrated"
 
 
-def test_ignored_dashboard_filter_drops_it_from_query_filters():
-    ans, _ = _answers([_indicator("All Statuses",
-                                  {"dimensions": [], "ids": ["F-STATUS"], "all": False})])
-    assert ans["All Statuses"]["formulas"][0]["expr"] == (
-        "group_aggregate ( unique count ( [Order Id] ) , { } , "
-        "query_filters ( ) - { [Status] } )")
+def test_ignored_dashboard_filter_excludes_the_tile_from_it():
+    res = _result([_indicator("All Statuses",
+                              {"dimensions": [], "ids": ["F-STATUS"], "all": False})])
+    a = res["answers"][0]["answer"]
+    assert a["formulas"][0]["expr"] == "unique count([Order Id])"     # no group_aggregate
+    assert _excluded(res) == {"Status": ["Viz_1"], "Region": []}
+    assert "excluded from that Liveboard filter" in res["visual_rows"][0]["note"]
 
 
-def test_ignore_all_drops_every_query_filter():
-    ans, _ = _answers([_indicator("Everything", {"dimensions": [], "ids": [], "all": True})])
-    assert ans["Everything"]["formulas"][0]["expr"] == \
-        "group_aggregate ( unique count ( [Order Id] ) , { } , { } )"
+def test_ignore_all_excludes_the_tile_from_every_filter():
+    res = _result([_indicator("Everything", {"dimensions": [], "ids": [], "all": True})])
+    assert res["answers"][0]["answer"]["formulas"][0]["expr"] == "unique count([Order Id])"
+    assert _excluded(res) == {"Status": ["Viz_1"], "Region": ["Viz_1"]}
 
 
-def test_tile_filter_on_liveboard_filter_column_becomes_condition():
+def test_tile_filter_on_liveboard_filter_column_stays_in_search():
     f = {"jaql": {"dim": "[Orders.Status]", "datatype": "text", "title": "Status",
                   "filter": {"members": ["SHIPPED"]}}}
-    ans, rows = _answers([_indicator("Shipped", filters=[f])])
-    a = ans["Shipped"]
-    assert a["formulas"][0]["expr"] == "unique_count_if ( [Status] = 'SHIPPED' , [Order Id] )"
-    assert "Status" not in a["search_query"].replace("[Shipped]", "")   # not a search filter
-    assert "folded into the measures" in rows[0]["note"]
+    res = _result([_indicator("Shipped", filters=[f])])
+    a = res["answers"][0]["answer"]
+    assert a["formulas"][0]["expr"] == "unique count([Order Id])"
+    assert "[Status] = 'SHIPPED'" in a["search_query"]
+    assert _excluded(res) == {"Status": ["Viz_1"], "Region": []}
+    assert "the widget's own filter wins" in res["visual_rows"][0]["note"]
+
+
+def _status_bars(title="Orders by Status", oid="bars"):
+    """A grouped tile: Status on the x-axis, widget filter Status = SHIPPED."""
+    return {"oid": oid, "type": "chart/column", "title": title, "metadata": {
+        "ignore": {"dimensions": [], "ids": [], "all": False},
+        "panels": [{"name": "categories", "items": [
+                       {"jaql": {"dim": "[Orders.Status]", "datatype": "text",
+                                 "title": "Status"}}]},
+                   {"name": "values", "items": [_count_item("Orders")]},
+                   {"name": "filters", "items": [
+                       {"jaql": {"dim": "[Orders.Status]", "datatype": "text",
+                                 "title": "Status", "filter": {"members": ["SHIPPED"]}}}]}]}}
+
+
+def test_grouped_tile_under_a_chip_with_values_keeps_its_rows_restricted():
+    # The reviewer's case: a dashboard filter on Status that HAS a selection. Folding the
+    # widget filter into the measure would list every status, the others at 0.
+    dash = {"title": "Orders", "filters": [
+        {"instanceid": "F-STATUS", "jaql": {"dim": "[Orders.Status]", "datatype": "text",
+                                            "filter": {"members": ["OPEN"]}}}]}
+    res = _result([_status_bars(), _indicator("Total Orders")], dash)
+    bars = next(a["answer"] for a in res["answers"] if a["answer"]["name"] == "Orders by Status")
+    assert "[Status] = 'SHIPPED'" in bars["search_query"]
+    assert all("_if" not in f["expr"] for f in bars.get("formulas", []))
+    assert _excluded(res) == {"Status": ["Viz_1"]}      # the indicator still takes the chip
+
+
+def test_quoted_value_on_a_grouped_tile_is_flagged_not_folded():
+    w = _status_bars()
+    w["metadata"]["panels"][2]["items"][0]["jaql"]["filter"] = {"members": ["O'Neil"]}
+    res = _result([w])
+    row = res["visual_rows"][0]
+    assert row["status"] == "NEEDS REVIEW"
+    assert "holds a quote" in row["note"]
+
+
+def test_quoted_value_on_an_indicator_goes_into_the_measure():
+    f = {"jaql": {"dim": "[Orders.Customer]", "datatype": "text", "title": "Customer",
+                  "filter": {"members": ["O'Neil"]}}}
+    ans, rows = _answers([_indicator("ONeil Orders", filters=[f])])
+    assert ans["ONeil Orders"]["formulas"][0]["expr"] == \
+        "unique_count_if ( [Customer] = \"O'Neil\" , [Order Id] )"
+    assert rows[0]["status"] == "Migrated"
+
+
+def test_measured_value_in_a_nested_formula_takes_the_widget_grouping():
+    ctx = {"[N]": {"formula": "(count([K]), [S])", "context": dict(_ctx(), **_status(["HIRED"]))}}
+    out, status, _ = translate_jaql("[N] / 2", ctx, Scope(groups="{ }"))
+    assert status != "NEEDS REVIEW"
+    assert "group_aggregate ( unique_count_if ( [Status] = 'HIRED' , [Order Id] ) , { } ," in out
 
 
 def test_tile_filter_on_other_column_stays_in_search():
@@ -181,9 +243,8 @@ def test_pivot_columns_with_members_flattened_to_conditional_measures():
     assert [f["name"] for f in a["formulas"]] == ["OPEN", "SHIPPED"]
     # Status also has a Liveboard filter here, so the pivot's member list is folded into
     # the measures too (a search filter on it would be replaced by the Liveboard filter).
-    assert a["formulas"][1]["expr"] == ("unique_count_if ( ( [Status] in { 'OPEN' , 'SHIPPED' } )"
-                                        " and ( [Status] = 'SHIPPED' ) , [Order Id] )")
-    assert a["search_query"] == "[Customer] [OPEN] [SHIPPED]"
+    assert a["formulas"][1]["expr"] == "unique_count_if ( [Status] = 'SHIPPED' , [Order Id] )"
+    assert a["search_query"] == "[Customer] [OPEN] [SHIPPED] [Status] = 'OPEN' 'SHIPPED'"
 
 
 def test_pivot_columns_without_members_kept_and_flagged():

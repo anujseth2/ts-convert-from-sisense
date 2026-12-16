@@ -5,7 +5,7 @@ JAQL formula) and ``answers`` (widget filters and ``metadata.ignore``). Every ex
 module builds is already in ThoughtSpot's final literal form, so callers splice it in AFTER
 ``ts_finalize_formula`` has run on the surrounding text.
 
-Three Sisense behaviours meet here, each verified against a live Sisense cube and a
+Two Sisense behaviours meet here, each verified against a live Sisense cube and a
 ThoughtSpot import:
 
 * **Measured value** ``(count([id]), [Status])`` with a member filter on ``[Status]``: the
@@ -13,12 +13,12 @@ ThoughtSpot import:
   measured value keeps its count under a ``Status = APPLIED`` widget filter). ThoughtSpot:
   ``group_aggregate ( unique_count_if ( [Status] = 'HIRED' , [id] ) , <groups> ,
   query_filters ( ) - { [Status] } )``. A plain ``*_if`` would be narrowed by the filter.
-* **Widget ignores dashboard filters** (``metadata.ignore.ids`` / ``.dimensions``): each
-  aggregate becomes ``group_aggregate ( agg , <groups> , query_filters ( ) - { [col] } )``;
-  ``ignore.all`` becomes ``group_aggregate ( agg , <groups> , { } )``.
-* **Tile filter on a column that also has a Liveboard filter**: in ThoughtSpot a Liveboard
-  filter on a column REPLACES the tile's own filter on that column (Sisense applies both),
-  so the tile filter is folded into the measures as a condition instead of the search.
+* **A widget's own filters and the dashboard filters it ignores** are not handled here: the
+  filter stays in the tile's search and the tile is excluded from the Liveboard filters it
+  overrides or ignores (``widget_fields.build_scope``). A condition inside the measure would
+  not restrict the rows, so a grouped tile would show the other groups at 0. The one
+  exception is a value holding a quote on a single-value widget (no search form exists):
+  it becomes a condition in ``Scope.conds``.
 
 ``<groups>`` is ``{ }`` for a single-value widget (indicator) and ``query_groups ( )``
 otherwise, so a grouped chart keeps its rows.
@@ -50,7 +50,7 @@ class Scope:
     """How a widget's measures must be scoped (see module docstring).
 
     ``conds`` maps a model column ref (``[Col]``) to a condition folded into every
-    aggregate (tile filters shadowed by a Liveboard filter). ``ignore_cols`` are the column
+    aggregate (a quoted widget filter value on a single-value widget). ``ignore_cols`` are the column
     refs whose query filters the measures drop; ``ignore_all`` drops every query filter.
     """
     groups: str = GROUPS_QUERY

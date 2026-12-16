@@ -71,8 +71,8 @@ uncalled `AGG_MAP` was deleted with BL-447). These rows are the reading to apply
 | Per-attribute top/bottom N | Mapped | baked into the widget answer as `top N` |
 | Widget measure formula (`count([k])`, `(sum([a]),[b])/…`) | Mapped | an Answer formula named after the widget item (was dropped as an unmapped field) |
 | Measured value `(agg, [Dim])` | Mapped | `group_aggregate ( <agg>_if ( <Dim filter> , x ) , G , query_filters ( ) - { [Dim] } )` — the value's filter replaces filters on that column, as in Sisense (was copied verbatim as a tuple ThoughtSpot cannot parse) |
-| Widget filter (Filters panel or a filtered item) | Mapped | search tokens; when the column also has a dashboard filter, a condition folded into each measure, because a Liveboard filter on a column replaces the tile's filter |
-| Widget `metadata.ignore` (ids / dimensions / all) | Mapped | `group_aggregate ( agg , G , query_filters ( ) - { [col] } )`; `all` → `group_aggregate ( agg , G , { } )` |
+| Widget filter (Filters panel or a filtered item) | Mapped | search tokens; when the column also has a dashboard filter, the tile is excluded from that Liveboard filter (`excluded_visualizations`), because the widget's own filter wins in Sisense |
+| Widget `metadata.ignore` (ids / dimensions / all) | Mapped | the tile is excluded from the ignored Liveboard filters (`excluded_visualizations`); `all` excludes it from every one |
 | Disabled (hidden) panel item | Dropped | not part of the widget's query; converting it added hidden measures and changed a table's grain |
 | Dashboard filter bar → Liveboard chips | Mapped | chip `oper` + `values`: member→`in`, exclude→`not in`, ranges→`>=`/`>`/`<=`/`<`/`=`/`between` (a `generic_filter` block is dropped by ThoughtSpot on import; cluster-verified 2026-12-03) |
 | Dashboard relative-date filter (`last: {count, offset}`) | Mapped | `date_filter`: last 1 → `THIS_PERIOD`; last N (offset 0) → `LAST_N_PERIOD` N−1 + `include_current_period: true` (Sisense includes the current period, ThoughtSpot's `LAST_N_PERIOD` does not; cluster-verified 2026-12-03); offset 1 → `LAST_N_PERIOD` N. Other offsets and `next` → bare chip |
